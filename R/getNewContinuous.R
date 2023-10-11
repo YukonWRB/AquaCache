@@ -67,10 +67,12 @@
 
       ts <- do.call(source_fx, args_list) #Get the data using the args_list
 
+      ts <- ts[!is.na(ts$value) , ]
+
       if (nrow(ts) > 0){
         if (type == "instantaneous"){ #Period is always 0 for instantaneous data
           ts$period <- "00:00:00"
-          no_period <- data.frame()
+          no_period <- data.frame() # Created here for use later
         } else if ((type != "instantaneous") & !("period" %in% names(ts))) { #types of mean, median, min, max should all have a period
           # Get datetimes from the earliest missing period to calculate necessary values, as some might be missing
           no_period <- DBI::dbGetQuery(con, paste0("SELECT datetime, value, grade, approval FROM measurements_continuous WHERE timeseries_id = ", tsid, " AND datetime >= (SELECT MIN(datetime) FROM measurements_continuous WHERE period IS NULL AND timeseries_id = ", tsid, ");"))
@@ -111,7 +113,7 @@
             #carry non-na's forward and backwards, if applicable
             ts$period <- zoo::na.locf(zoo::na.locf(ts$period, na.rm = FALSE), fromLast=TRUE)
 
-          } else { #In this case there were too few measurements to conclusively determine a period so pull a few from the DB and redo
+          } else { #In this case there were too few measurements to conclusively determine a period so pull a few from the DB and redo the calculation
             no_period <- DBI::dbGetQuery(con, paste0("SELECT datetime, value, grade, approval FROM measurements_continuous WHERE timeseries_id = ", tsid, " ORDER BY datetime DESC LIMIT 10;"))
             ts <- rbind(ts, no_period)
             ts <- ts[order(ts$datetime), ]
