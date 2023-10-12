@@ -1,12 +1,12 @@
-#' Hourly update of real-time data
+#' Get new continuous-type data
 #'
 #' @description
 #' `r lifecycle::badge("stable")`
 #'
-#' Retrieves new real-time data starting from the last data point in the local database, using the function specified in the timeseries table column "source_fx". Only works on stations that are ALREADY in the realtime tables; refer to [add_timeseries()] for how to add new stations. Does not work on any timeseries of category "discrete": for that, use [getNewDiscrete()]. Timeseries with no specified souce_fx will be ignored.
+#' Retrieves new real-time data starting from the last data point in the local database, using the function specified in the timeseries table column "source_fx". Only works on stations that are ALREADY in the measurements_continuous table and that have a proper entry in the timeseries table; refer to [addHydrometTimeseries()] for how to add new stations. Does not work on any timeseries of category "discrete": for that, use [getNewDiscrete()]. Timeseries with no specified souce_fx will be ignored.
 #'
 #' ## Default arguments passed to 'source_fx' functions:
-#' This function passes default arguments to the "source_fx" function: 'location' gets the location as entered in the 'timeseries' table, 'param_code' gets the parameter code defined in the 'settings' table, and start_datetime defaults to the instant after the last point already existing in the DB. Each of these can however be set using the "source_fx_args" column in the "timeseries" table; refer to [add_timeseries()] for a description of how to formulate these arguments.
+#' This function passes default arguments to the "source_fx" function: 'location' gets the location as entered in the 'timeseries' table, 'param_code' gets the parameter code defined in the 'settings' table, and start_datetime defaults to the instant after the last point already existing in the DB. Each of these can however be set using the "source_fx_args" column in the "timeseries" table; refer to [addHydrometTimeseries()] for a description of how to formulate these arguments.
 #'
 #' ## Assigning measurement periods:
 #' With the exception of "instantaneous" timeseries which automatically receive a period of "00:00:00" (0 time), the period associated with measurements (ex: 1 hour precipitation sum) is derived from the interval between measurements UNLESS a period column is provided by the source function (column source_fx, may also depend on source_fx_args). This function typically fetches only a few hours of measurements at a time, so if the interval cannot be conclusively determined from the new data (i.e. hourly measurements over four hours with two measurements missed) then additional data points will be pulled from the database.
@@ -67,10 +67,12 @@
 
       ts <- do.call(source_fx, args_list) #Get the data using the args_list
 
+      ts <- ts[!is.na(ts$value) , ]
+
       if (nrow(ts) > 0){
         if (type == "instantaneous"){ #Period is always 0 for instantaneous data
           ts$period <- "00:00:00"
-          no_period <- data.frame()
+          no_period <- data.frame() # Created here for use later
         } else if ((type != "instantaneous") & !("period" %in% names(ts))) { #types of mean, median, min, max should all have a period
           # Get datetimes from the earliest missing period to calculate necessary values, as some might be missing
           no_period <- DBI::dbGetQuery(con, paste0("SELECT datetime, value, grade, approval FROM measurements_continuous WHERE timeseries_id = ", tsid, " AND datetime >= (SELECT MIN(datetime) FROM measurements_continuous WHERE period IS NULL AND timeseries_id = ", tsid, ");"))
@@ -111,7 +113,7 @@
             #carry non-na's forward and backwards, if applicable
             ts$period <- zoo::na.locf(zoo::na.locf(ts$period, na.rm = FALSE), fromLast=TRUE)
 
-          } else { #In this case there were too few measurements to conclusively determine a period so pull a few from the DB and redo
+          } else { #In this case there were too few measurements to conclusively determine a period so pull a few from the DB and redo the calculation
             no_period <- DBI::dbGetQuery(con, paste0("SELECT datetime, value, grade, approval FROM measurements_continuous WHERE timeseries_id = ", tsid, " ORDER BY datetime DESC LIMIT 10;"))
             ts <- rbind(ts, no_period)
             ts <- ts[order(ts$datetime), ]
