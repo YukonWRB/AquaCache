@@ -7,7 +7,9 @@
 snowPop(
   old_snow_db_path = "REDACTED_PATH",
   con = snowConnect_pg(),
-  overwrite = TRUE
+  overwrite = TRUE,
+  basins_shp_path =
+    "REDACTED_PATH"
 )
 }
 \arguments{
