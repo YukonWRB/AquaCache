@@ -19,9 +19,8 @@
 #TODO: Add polygon shapes into basins, ask Tyler to create these?
 #TODO: Consider eventually adding Mayo Airport C and Whitehorse Airport B. These have not been added as they are new sites that will be moved again soon.
 
-#snowPop(con = snowConnect_pg(), overwrite = TRUE)
 
-snowPop <- function(old_snow_db_path = "REDACTED_PATH", con = snowConnect_pg(), overwrite = TRUE, basins_shp_path = "REDACTED_PATH")
+snowPop <- function(old_snow_db_path = "REDACTED_PATH", con = snowConnect(), overwrite = TRUE, basins_shp_path = "REDACTED_PATH")
                       #"REDACTED_PATH")
   {
 
@@ -29,7 +28,7 @@ snowPop <- function(old_snow_db_path = "REDACTED_PATH", con = snowConnect_pg(), 
   rlang::check_installed("sf", reason = "Package sf is required to use function snowPop")
   #### Pull data from Access and add to db
   # Create connection
-  snowCon <- YGwater::snowConnect_access(path = old_snow_db_path, silent = TRUE)
+  snowCon <- snowConnect_access(path = old_snow_db_path, silent = TRUE)
   on.exit(DBI::dbDisconnect(snowCon), add=TRUE)
   #Get tables
   locations <- DBI::dbReadTable(snowCon, "SNOW_COURSE")

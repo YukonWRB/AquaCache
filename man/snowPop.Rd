@@ -6,7 +6,7 @@
 \usage{
 snowPop(
   old_snow_db_path = "REDACTED_PATH",
-  con = snowConnect_pg(),
+  con = snowConnect(),
   overwrite = TRUE,
   basins_shp_path =
     "REDACTED_PATH"
