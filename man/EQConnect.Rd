@@ -4,7 +4,10 @@
 \alias{EQConnect}
 \title{Connect to the EQWin database}
 \usage{
-EQConnect(path = "REDACTED_PATH", silent = FALSE)
+EQConnect(
+  path = "REDACTED_PATH",
+  silent = FALSE
+)
 }
 \arguments{
 \item{path}{Full path to the database including extension.}
