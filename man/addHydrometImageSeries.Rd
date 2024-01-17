@@ -21,9 +21,9 @@ addHydrometImageSeries(
 
 \item{source_fx}{The function to use for fetching new images. Must be an existing function in this package.}
 
-\item{source_fx_args}{Additional arguments to pass to the function, in the form "{{param1 = arg1}}, {{param2 = 'arg2'}}". Do not deviate from this format!}
+\item{source_fx_args}{Additional arguments to pass to the function, in the form "{param1 = arg1}, {param2 = 'arg2'}". Each parameter = value pair needs to be enclosed in curly brackets, which might be missing here. Do not deviate from this format!}
 
-\item{public}{Should the function be publicly visible?}
+\item{public}{Should the images be publicly visible?}
 
 \item{public_delay}{A period in ISO 8601 format by which to delay public visibility of images.}
 
@@ -33,5 +33,5 @@ addHydrometImageSeries(
 TRUE if successful, and a new entry in the database with images fetched.
 }
 \description{
-Add new image series (auto-fetched)
+Use this function to add a new image series, i.e. a continually updating time-series of images that can be accessed from the web or internal server location on a regular basis.
 }
