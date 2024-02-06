@@ -185,7 +185,7 @@ imputeMissing <- function(tsid, radius, start, end, extra_params = NULL, imputed
     grey_indices <- which(is.na(full_dt$value))
     bot <- min(full_dt$value, na.rm = TRUE)
     top <- max(full_dt$value, na.rm = TRUE)
-    plot(full_dt$datetime, full_dt$value, type = "l", col = "blue")
+    plot(full_dt$datetime, full_dt$value, type = "l", col = "blue", xlab = "datetime", ylab = "value")
     for (i in grey_indices){
       graphics::rect(full_dt[i - 1, "datetime"], bot, full_dt[i + 1, "datetime"], top, col = 'grey', border = NA)
     }
@@ -293,9 +293,10 @@ imputeMissing <- function(tsid, radius, start, end, extra_params = NULL, imputed
             return(returns)
           }
         } #End of while loop: user either selected a timeseries with no missing data or opted to go on with the missing data.
+      } else {
+        other_method <- FALSE
       }
     }
-
   } else {
     # There are no locations within the radius specified! Ask the user if they want linear or cubic.
     message("There were no suitable locations within the radius you specified. Do you want to use another method instead?")
