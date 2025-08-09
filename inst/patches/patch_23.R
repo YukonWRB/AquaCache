@@ -25,7 +25,9 @@ if (choice == "2") {
 
 if (choice == "1") {
   message("The boreholes schema will be populated with data from the Access and SQL Server databases.")
- 
+}
+
+if (choice == "1") {
   # Ask the user to confirm the path to the Access database
   message("Is 'REDACTED_PATH' the correct path to the Access database? Enter 1 for yes or type in the correct path.")
   choice <- readline(prompt = "Enter 1 or the correct path: ")
