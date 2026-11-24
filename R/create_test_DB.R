@@ -353,6 +353,7 @@ create_test_db <- function(
     "instruments.instrument_types",
     "instruments.instrument_makes",
     "instruments.instrument_models",
+    "instruments.sensor_models",
     "instruments.sensor_types",
     "instruments.suppliers",
     "instruments.transmission_component_roles",

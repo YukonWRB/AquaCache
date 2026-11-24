@@ -199,9 +199,9 @@ getNewContinuous <- function(
             cardinality(sac.transmission_method_codes) = 0
             OR tm.method_code = ANY(sac.transmission_method_codes)
           )
-          AND s.start_datetime <= CURRENT_TIMESTAMP
-          AND (s.end_datetime IS NULL OR s.end_datetime > CURRENT_TIMESTAMP)
-        ORDER BY s.start_datetime DESC, r.transmission_route_id
+          AND greatest(s.start_datetime, r.start_datetime) <= CURRENT_TIMESTAMP
+          AND COALESCE(least(s.end_datetime, r.end_datetime), 'infinity'::timestamptz) > CURRENT_TIMESTAMP
+          ORDER BY greatest(s.start_datetime, r.start_datetime) DESC, r.transmission_route_id
         LIMIT 1
       ) transmission_route ON TRUE
       WHERE t.timeseries_type = 'basic'
@@ -276,9 +276,9 @@ getNewContinuous <- function(
               cardinality(sac.transmission_method_codes) = 0
               OR tm.method_code = ANY(sac.transmission_method_codes)
             )
-            AND s.start_datetime <= CURRENT_TIMESTAMP
-            AND (s.end_datetime IS NULL OR s.end_datetime > CURRENT_TIMESTAMP)
-          ORDER BY s.start_datetime DESC, r.transmission_route_id
+            AND greatest(s.start_datetime, r.start_datetime) <= CURRENT_TIMESTAMP
+            AND COALESCE(least(s.end_datetime, r.end_datetime), 'infinity'::timestamptz) > CURRENT_TIMESTAMP
+            ORDER BY greatest(s.start_datetime, r.start_datetime) DESC, r.transmission_route_id
           LIMIT 1
         ) transmission_route ON TRUE
         WHERE t.timeseries_id IN (",
@@ -951,7 +951,11 @@ getNewContinuous <- function(
       # losing the import.
       # Resolved from the namespace like the transmission helpers, so it
       # also works on parallel workers and in sourced deployment scripts.
-      utils::getFromNamespace("grade_after_import_if_data", "AquaCache")(con, tsid, ts$datetime)
+      utils::getFromNamespace("grade_after_import_if_data", "AquaCache")(
+        con,
+        tsid,
+        ts$datetime
+      )
     })
 
     build_status_row(
@@ -1030,11 +1034,13 @@ getNewContinuous <- function(
         try(
           parallel::clusterEvalQ(cl, {
             worker_connection_name <- ".aquacache_getNewContinuous_con"
-            if (exists(
-              worker_connection_name,
-              envir = .GlobalEnv,
-              inherits = FALSE
-            )) {
+            if (
+              exists(
+                worker_connection_name,
+                envir = .GlobalEnv,
+                inherits = FALSE
+              )
+            ) {
               worker_con <- get(
                 worker_connection_name,
                 envir = .GlobalEnv,
@@ -1105,11 +1111,13 @@ getNewContinuous <- function(
     ) %dopar%
       {
         worker_connection_name <- ".aquacache_getNewContinuous_con"
-        if (exists(
-          worker_connection_name,
-          envir = .GlobalEnv,
-          inherits = FALSE
-        )) {
+        if (
+          exists(
+            worker_connection_name,
+            envir = .GlobalEnv,
+            inherits = FALSE
+          )
+        ) {
           parcon <- get(
             worker_connection_name,
             envir = .GlobalEnv,

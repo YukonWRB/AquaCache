@@ -239,9 +239,9 @@ synchronize_continuous <- function(
              cardinality(sac.transmission_method_codes) = 0
              OR tm.method_code = ANY(sac.transmission_method_codes)
            )
-           AND s.start_datetime <= CURRENT_TIMESTAMP
-           AND (s.end_datetime IS NULL OR s.end_datetime > CURRENT_TIMESTAMP)
-         ORDER BY s.start_datetime DESC, r.transmission_route_id
+           AND greatest(s.start_datetime, r.start_datetime) <= CURRENT_TIMESTAMP
+           AND COALESCE(least(s.end_datetime, r.end_datetime), 'infinity'::timestamptz) > CURRENT_TIMESTAMP
+           ORDER BY greatest(s.start_datetime, r.start_datetime) DESC, r.transmission_route_id
          LIMIT 1
        ) transmission_route ON TRUE
        ",
@@ -869,7 +869,11 @@ synchronize_continuous <- function(
         finalize_transmission_runs(0L)
         # apply_remote_attributes() replaced unprotected qualifiers over the
         # remote span, graded ones included: re-apply the QC rules.
-        utils::getFromNamespace("grade_after_import_if_data", "AquaCache")(con, tsid, attribute_remote$datetime)
+        utils::getFromNamespace("grade_after_import_if_data", "AquaCache")(
+          con,
+          tsid,
+          attribute_remote$datetime
+        )
       })
       return()
     }
@@ -1116,7 +1120,11 @@ synchronize_continuous <- function(
         )
         finalize_transmission_runs(measurements_inserted)
         # Re-apply the QC rules from the start of the rewritten span.
-        utils::getFromNamespace("grade_after_import", "AquaCache")(con, tsid, from = cutoff)
+        utils::getFromNamespace("grade_after_import", "AquaCache")(
+          con,
+          tsid,
+          from = cutoff
+        )
       })
     } else {
       # mismatch is FALSE: there was data in the remote but no mismatch. Do basic checks and update the last_synchronize date.
@@ -1136,7 +1144,11 @@ synchronize_continuous <- function(
         finalize_transmission_runs(0L)
         # Qualifiers were rewritten from the remote (UNK where it has none),
         # even with no value mismatch: re-apply the QC rules.
-        utils::getFromNamespace("grade_after_import_if_data", "AquaCache")(con, tsid, attribute_remote$datetime)
+        utils::getFromNamespace("grade_after_import_if_data", "AquaCache")(
+          con,
+          tsid,
+          attribute_remote$datetime
+        )
 
         # Bounds are maintained by database triggers.
       })

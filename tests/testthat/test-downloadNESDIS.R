@@ -93,7 +93,8 @@ test_that("standard SHEF transmissions are parsed to normalized long data", {
       "GPS Synch",
       "VB",
       "TA"
-    ) %in% parsed$source_field
+    ) %in%
+      parsed$source_field
   ))
   expect_equal(parsed[source_field == "VB"]$value, c(12.4, 12.5))
   expect_equal(
@@ -366,22 +367,69 @@ test_that("BLM parsing recognizes headers after non-printing boundaries", {
 test_that("BLM parsing accepts 37-character headers and hourly row layouts", {
   dcp_address <- "2C6093C0"
   fields <- c(
-    "blm_row_01", "blm_row_02", "ws", "wd", "rn1", "wg",
-    "tmax1", "tmin1", "rhmax1", "rhmin1", "vb", "blm_row_12",
-    "ta", "rh"
+    "blm_row_01",
+    "blm_row_02",
+    "ws",
+    "wd",
+    "rn1",
+    "wg",
+    "tmax1",
+    "tmin1",
+    "rhmax1",
+    "rhmin1",
+    "vb",
+    "blm_row_12",
+    "ta",
+    "rh"
   )
   bodies <- list(
     c(
-      "22.4", "034", "004.7", "194", "000.0", "011.5", "22.4",
-      "21.0", "044", "034", "13.6", "2659.13", "22.4", "036"
+      "22.4",
+      "034",
+      "004.7",
+      "194",
+      "000.0",
+      "011.5",
+      "22.4",
+      "21.0",
+      "044",
+      "034",
+      "13.6",
+      "2659.13",
+      "22.4",
+      "036"
     ),
     c(
-      "21.0", "041", "003.0", "140", "000.0", "011.0", "21.0",
-      "17.8", "055", "041", "13.6", "2659.13", "21.0", "043"
+      "21.0",
+      "041",
+      "003.0",
+      "140",
+      "000.0",
+      "011.0",
+      "21.0",
+      "17.8",
+      "055",
+      "041",
+      "13.6",
+      "2659.13",
+      "21.0",
+      "043"
     ),
     c(
-      "17.8", "055", "000.6", "229", "000.0", "007.6", "17.8",
-      "15.9", "058", "052", "13.6", "2659.13", "17.8", "053"
+      "17.8",
+      "055",
+      "000.6",
+      "229",
+      "000.0",
+      "007.6",
+      "17.8",
+      "15.9",
+      "058",
+      "052",
+      "13.6",
+      "2659.13",
+      "17.8",
+      "053"
     )
   )
   timestamps <- c("26224220933", "26224210933", "26224200933")
@@ -419,12 +467,14 @@ test_that("BLM parsing accepts 37-character headers and hourly row layouts", {
     raw,
     dcp_address,
     "BLM",
-    route_config = list(parser_config = list(
-      fields = fields,
-      sample_interval_seconds = 15 * 60,
-      timestamp_floor_seconds = 60 * 60,
-      strict_field_count = TRUE
-    ))
+    route_config = list(
+      parser_config = list(
+        fields = fields,
+        sample_interval_seconds = 15 * 60,
+        timestamp_floor_seconds = 60 * 60,
+        strict_field_count = TRUE
+      )
+    )
   )
 
   expect_equal(attr(parsed, "transmissions_received"), 3L)
@@ -970,7 +1020,12 @@ test_that("payload storage batches transmissions and ignores prior copies", {
     dcp_address = "47002136",
     message = message,
     source_server = "test-server",
-    source_metadata = list(retrieval = "test")
+    source_metadata = list(retrieval = "test"),
+    setup_periods = data.table::data.table(
+      transmission_setup_id = 11L,
+      setup_start = as.POSIXct("2026-07-09", tz = "UTC"),
+      setup_end = as.POSIXct(NA, tz = "UTC")
+    )
   )
 
   expect_equal(result$transmissions_archived, 2L)
@@ -1289,7 +1344,10 @@ test_that("raw DCP cache reuses a covering payload", {
 
 test_that("OpenDCS client discovery honors an explicit path", {
   test_client <- make_test_lrgs_client()
-  on.exit(unlink(test_client$directory, recursive = TRUE, force = TRUE), add = TRUE)
+  on.exit(
+    unlink(test_client$directory, recursive = TRUE, force = TRUE),
+    add = TRUE
+  )
 
   expect_equal(
     AquaCache:::nesdis_resolve_client_path(test_client$client),
@@ -1311,7 +1369,10 @@ test_that("default LRGS servers use NOAA's documented hostnames", {
 
 test_that("OpenDCS client discovery honors NESDIS_LRGS_CLIENT", {
   test_client <- make_test_lrgs_client()
-  on.exit(unlink(test_client$directory, recursive = TRUE, force = TRUE), add = TRUE)
+  on.exit(
+    unlink(test_client$directory, recursive = TRUE, force = TRUE),
+    add = TRUE
+  )
   withr::local_envvar(c(NESDIS_LRGS_CLIENT = test_client$client))
 
   expect_equal(
@@ -1322,7 +1383,10 @@ test_that("OpenDCS client discovery honors NESDIS_LRGS_CLIENT", {
 
 test_that("OpenDCS client discovery searches PATH", {
   test_client <- make_test_lrgs_client()
-  on.exit(unlink(test_client$directory, recursive = TRUE, force = TRUE), add = TRUE)
+  on.exit(
+    unlink(test_client$directory, recursive = TRUE, force = TRUE),
+    add = TRUE
+  )
   withr::local_envvar(c(
     NESDIS_LRGS_CLIENT = NA,
     DCSTOOL_HOME = NA,
