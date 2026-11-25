@@ -3,7 +3,7 @@
 #' This function can be used to append new continuous type data directly to the database without downloading it from a remote source. Differs from [getNewContinuous()] as the latter is used to pull data from a remote before append. New data can only be appended to basic timeseries.
 #'
 #' @param tsid The timeseries_id to which the data will be appended. This is a required parameter.
-#' @param df A data.frame containing the data. Must have columns named 'datetime' and 'value' at minimum. Other optional columns are 'period' (a PostgreSQL-compatible interval), 'owner', 'contributor', 'approval', 'grade', 'qualifier', 'data_sharing_agreement_id', 'imputed', and 'no_source_update'. Independent interval protection can be supplied through 'grade_no_source_update', 'approval_no_source_update', and 'qualifier_no_source_update'; see the `adjust_` series of functions for details.
+#' @param df A data.frame or data.table containing the data. Must have columns named 'datetime' and 'value' at minimum. Other optional columns are 'period' (a PostgreSQL-compatible interval), 'owner', 'contributor', 'approval', 'grade', 'qualifier', 'data_sharing_agreement_id', 'imputed', and 'no_source_update'. Independent interval protection can be supplied through 'grade_no_source_update', 'approval_no_source_update', and 'qualifier_no_source_update'; see the `adjust_` series of functions for details.
 #' @param con A connection to the database, created with [DBI::dbConnect()] or using the utility function [AquaConnect()]. If left NULL, a connection will be attempted using AquaConnect() and closed afterwards.
 #' @param overwrite Select one of "no", "all", "conflict". Default is "no", which will not overwrite any existing data (and fail if there is a conflict). "all" will wipe and replace all database entries for the target timeseries in the temporal range of `df`, while "conflict" will overwrite only those entries that conflict with the data in `df` (i.e. have the same datetime or date).
 #'
@@ -65,6 +65,10 @@ addNewContinuous <- function(
 
   # Remove all rows where 'value' is NA
   df <- df[!is.na(df$value), ]
+  # Normalize this local subset in place; the caller's data.frame stays intact.
+  if (!data.table::is.data.table(df)) {
+    data.table::setDT(df)
+  }
 
   if (nrow(df) == 0) {
     stop(
@@ -202,11 +206,20 @@ addNewContinuous <- function(
   }
 
   commit_fx <- function(con, df, last_data_point, tsid) {
+    select_columns <- function(data, columns) {
+      # Evaluate a character vector of column names and keep the data.table.
+      data[, columns, with = FALSE]
+    }
+
     attribute_data <- function(value_col) {
       protection_col <- paste0(value_col, "_no_source_update")
-      result <- df[, c("datetime", value_col), drop = FALSE]
+      result <- select_columns(df, c("datetime", value_col))
       if (protection_col %in% names(df)) {
-        result$no_source_update <- df[[protection_col]]
+        data.table::set(
+          result,
+          j = "no_source_update",
+          value = df[[protection_col]]
+        )
       }
       result
     }
@@ -214,16 +227,20 @@ addNewContinuous <- function(
     adjust_approval(con, tsid, attribute_data("approval"))
     adjust_qualifier(con, tsid, attribute_data("qualifier"))
     if ("owner" %in% names(df)) {
-      adjust_owner(con, tsid, df[, c("datetime", "owner")])
+      adjust_owner(con, tsid, select_columns(df, c("datetime", "owner")))
     }
     if ("contributor" %in% names(df)) {
-      adjust_contributor(con, tsid, df[, c("datetime", "contributor")])
+      adjust_contributor(
+        con,
+        tsid,
+        select_columns(df, c("datetime", "contributor"))
+      )
     }
     if ("data_sharing_agreement_id" %in% names(df)) {
       adjust_data_sharing_agreement(
         con,
         tsid,
-        df[, c("datetime", "data_sharing_agreement_id")]
+        select_columns(df, c("datetime", "data_sharing_agreement_id"))
       )
     }
     period_was_provided <- "period" %in% names(df)
@@ -239,7 +256,7 @@ addNewContinuous <- function(
     if (period_was_provided) {
       measurement_columns <- c(measurement_columns, "period")
     }
-    df <- df[, measurement_columns, drop = FALSE]
+    df <- select_columns(df, measurement_columns)
     if (!period_was_provided) {
       df$period <- NA_character_
     }
@@ -255,7 +272,7 @@ addNewContinuous <- function(
     } else if (any(is.na(df$period) | !nzchar(trimws(df$period)))) {
       missing_period <- is.na(df$period) | !nzchar(trimws(df$period))
       df_period <- calculate_period(
-        data = df[, c("datetime", "value", "timeseries_id"), drop = FALSE],
+        data = select_columns(df, c("datetime", "value", "timeseries_id")),
         timeseries_id = tsid,
         con = con
       )
@@ -319,10 +336,11 @@ addNewContinuous <- function(
           " (datetime TIMESTAMPTZ PRIMARY KEY) ON COMMIT DROP"
         )
       )
+      key_data <- data.table::data.table(datetime = unique(df$datetime))
       DBI::dbAppendTable(
         con,
         DBI::SQL(tmp_ident),
-        data.frame(datetime = unique(df$datetime))
+        key_data
       )
       DBI::dbExecute(
         con,

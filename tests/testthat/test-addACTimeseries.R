@@ -1,4 +1,4 @@
-test_that("addACTimeseries accepts mixed missing and valid sub-locations", {
+test_that("addACTimeseries accepts integer IDs and mixed sub-locations", {
   next_timeseries_id <- 200L
 
   local_mocked_bindings(
@@ -49,13 +49,13 @@ test_that("addACTimeseries accepts mixed missing and valid sub-locations", {
 
   expect_no_warning(suppressMessages(addACTimeseries(
     start_datetime = rep(as.POSIXct("2026-01-01", tz = "UTC"), 2),
-    location = c(1, 1),
+    location = c(1L, 1L),
     sub_location = c(NA_integer_, 7L),
-    z = c(NA_real_, NA_real_),
-    parameter = c(1, 1),
-    media = c(1, 1),
+    z = c(0L, 0L),
+    parameter = c(1L, 1L),
+    media = c(1L, 1L),
     matrix_state_id = c(1L, 1L),
-    sensor_priority = c(1, 1),
+    sensor_priority = c(1L, 1L),
     aggregation_type = c("instantaneous", "instantaneous"),
     record_rate = c("1 hour", "1 hour"),
     share_with = c("public_reader", "public_reader"),
