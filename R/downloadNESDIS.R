@@ -343,7 +343,7 @@ downloadNESDIS <- function(
     periods <- routes[order(start_datetime_setup)]
     prior_end <- cummax(c(
       -Inf,
-      head(
+      utils::head(
         ifelse(
           is.na(periods$end_datetime_setup),
           Inf,
