@@ -897,12 +897,11 @@ addACTimeseries <- function(
           "Failed to add new data for location ",
           loc_label,
           " and parameter ",
-          add$parameter_id,
+          parameter[i],
           ". Returned error: ",
-          e$message
+          conditionMessage(e)
         )
       }
     )
   } #End of loop iterating over each new  timeseries entry
-
 }
