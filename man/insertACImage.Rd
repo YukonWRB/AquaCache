@@ -6,7 +6,7 @@
 \usage{
 insertACImage(
   object,
-  datetime,
+  datetime = NULL,
   image_type,
   fetch_datetime = NULL,
   img_series_id = NULL,
@@ -21,23 +21,32 @@ insertACImage(
   azimuth_true = NULL,
   elevation_agl = NULL,
   elevation_msl = NULL,
-  con = NULL
+  con = NULL,
+  return_id = FALSE,
+  metadata = NULL
 )
 }
 \arguments{
-\item{object}{Valid path including extension to the image to upload, or an object of class 'response' such as that provided by \code{\link[=downloadWSCImages]{downloadWSCImages()}}.}
+\item{object}{Image path (including the extension), or an object of class
+\code{response} such as that provided by \code{\link[=downloadWSCImages]{downloadWSCImages()}}. The image bytes
+are stored as supplied.}
 
-\item{datetime}{The datetime the image was taken at, as a POSIXct object or something that can be coerced to one. If not POSIXct timezone is assumed to be UTC.}
+\item{datetime}{The capture time as POSIXct or a character timestamp in UTC.
+When omitted, uses the embedded capture time if its UTC offset is known.}
 
 \item{image_type}{The image_type_id from table images_types corresponding to the image type. Pass as numeric, must match an entry in table 'image_types'}
 
 \item{fetch_datetime}{The datetime the image was retrieved (optional). If not POSIXct timezone is assumed to be UTC.}
 
-\item{img_series_id}{The img_series_id, from the table image_series, corresponding to the image location and type. Set NULL if the image is not linked to an image series - in that case you'll need to specify, at minimum, a latitude and longitude for the image OR associate it with a location.}
+\item{img_series_id}{Optional identifier in \code{files.image_series}. The series
+determines the linked location. For a one-off image, provide a location or
+a coordinate pair if the image lacks usable GPS coordinates.}
 
-\item{description}{A description of the image. Pass as text, can be left NULL; consider also using the \code{tags} parameter.}
+\item{description}{Text description. When omitted, uses an embedded image
+description if available.}
 
-\item{tags}{Tags to associate with the image. Pass as a character vector, one element per tag.}
+\item{tags}{Character vector with one element per tag. When omitted, uses
+embedded EXIF keywords if available.}
 
 \item{owner}{The owner of the image, matching the organization_id of table 'organizations'. Can be left NULL.}
 
@@ -45,25 +54,36 @@ insertACImage(
 
 \item{share_with}{Which user groups should the image be shared with. Default is 'public_reader', the public group. Pass as a character vector, one element per group.}
 
-\item{location}{The location_id with which to associate the document (must be in the database). Pass a location_id as a numeric. If img_series_id is specified, the location already associated is used. This parameter can also be left NULL if latitude and longitude are specified.}
+\item{location}{Identifier in \code{public.locations} to link to a one-off image.
+Optional when image coordinates are available.}
 
-\item{latitude}{If no img_series_id exists yet AND not specifying a location: the latitude of the image. Pass as numeric.}
+\item{latitude, longitude}{An explicit coordinate pair in decimal degrees.
+For one-off images, a valid pair takes precedence over embedded coordinates
+and linked site coordinates. Image series use their linked site coordinates.}
 
-\item{longitude}{If no img_series_id exists yet AND not specifying a location: the longitude of the image. Pass as numeric.}
-
-\item{azimuth_true}{Optional: the true azimuth of the image (direction the image was taken in. Pass as numeric.}
+\item{azimuth_true}{True-north camera direction in degrees. Defaults to the
+embedded true-north bearing, when available.}
 
 \item{elevation_agl}{Optional: the elevation above ground level of the image in METERS. Pass as numeric.}
 
-\item{elevation_msl}{Optional: the elevation above mean sea level of the image in METERS. Pass as numeric.}
+\item{elevation_msl}{Camera elevation in meters relative to mean sea level.
+Defaults to a sea-level height from metadata, then to the linked site elevation.}
 
 \item{con}{A connection to the database. Default NULL uses AquaConnect() and close the connection afterwards.}
+
+\item{return_id}{Return the saved image ID when \code{TRUE}.}
+
+\item{metadata}{Optional single row from \code{\link[=readACImageMetadata]{readACImageMetadata()}}. Use the
+original file's row when \code{object} is a converted image. When omitted, the
+function reads metadata from \code{object}.}
 }
 \value{
-TRUE if an image was properly added to the database.
+\code{TRUE} on success by default, or the saved image ID if \code{return_id} is \code{TRUE}.
 }
 \description{
 Images auto-generated on a regular basis should be updated in the database using function \code{\link[=getNewImages]{getNewImages()}} instead of this function. For one-off images, read on.
 
-This function facilitates the addition of one image at a time to the database in the 'images' table. Each image must be linked to a specific location_id from the locations table. Adding an image directly to the database is not possible since the file must be converted to a binary object before loading. See \code{\link[YGwater:getImage]{YGwater::getImage()}} to get the image out again.
+Stores one image in \code{files.images} and extracts available metadata with
+\code{\link[=readACImageMetadata]{readACImageMetadata()}}. Requires AquaCache database Patch 75. See
+\code{\link[YGwater:getImage]{YGwater::getImage()}} to retrieve a stored image.
 }

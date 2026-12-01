@@ -26,14 +26,17 @@ downloadNESDIS(
 }
 \arguments{
 \item{transmission_route_id}{Optional integer vector of GOES transmission
-route IDs. When \code{NULL}, all currently effective GOES DCS routes having
-enabled field mappings are imported.}
+route IDs. An ID selects the dated versions with the same setup and route
+name. When \code{NULL}, all GOES DCS routes with eligible versions and enabled
+mappings in the requested window are considered.}
 
 \item{timeseries_id}{Optional basic timeseries ID. When supplied,
 \code{downloadNESDIS()} acts as a \code{source_fx} adapter and returns only the
 \code{datetime} and \code{value} columns for that timeseries. Measurements are then
 left for \code{\link[=getNewContinuous]{getNewContinuous()}} or \code{\link[=synchronize_continuous]{synchronize_continuous()}} to manage;
-live LRGS transmissions are still archived before parsing.}
+live LRGS transmissions are still archived before parsing.
+When successive route versions repeat an observation, the later version
+supplies the adapter value.}
 
 \item{start_datetime}{Optional start of the LRGS query window. When omitted,
 the latest successful route query is used with the configured overlap.}
@@ -105,9 +108,9 @@ finalize measurement-write counts.
 Retrieves GOES Data Collection System messages through an installed OpenDCS
 LRGS client, parses SHEF, comma-delimited, or BLM payloads, applies
 database-defined field mappings, and appends observations to basic AquaCache
-continuous timeseries. Routes sharing one DCP address are downloaded once
-and then parsed and mapped independently, allowing one transmission to feed
-multiple locations or message layouts.
+continuous timeseries. Routes sharing a DCP address and LRGS settings share
+a download. Each message uses the format and mappings effective at its
+transmission time, so replay can span a route change.
 }
 \details{
 Transmission setup and route metadata are stored in

@@ -3,9 +3,9 @@
 #' Retrieves GOES Data Collection System messages through an installed OpenDCS
 #' LRGS client, parses SHEF, comma-delimited, or BLM payloads, applies
 #' database-defined field mappings, and appends observations to basic AquaCache
-#' continuous timeseries. Routes sharing one DCP address are downloaded once
-#' and then parsed and mapped independently, allowing one transmission to feed
-#' multiple locations or message layouts.
+#' continuous timeseries. Routes sharing a DCP address and LRGS settings share
+#' a download. Each message uses the format and mappings effective at its
+#' transmission time, so replay can span a route change.
 #'
 #' Transmission setup and route metadata are stored in
 #' `public.locations_metadata_transmission_*`. Field mappings and durable import
@@ -69,13 +69,16 @@
 #' caused by a counter reset; without it, negative increments are discarded.
 #'
 #' @param transmission_route_id Optional integer vector of GOES transmission
-#'   route IDs. When `NULL`, all currently effective GOES DCS routes having
-#'   enabled field mappings are imported.
+#'   route IDs. An ID selects the dated versions with the same setup and route
+#'   name. When `NULL`, all GOES DCS routes with eligible versions and enabled
+#'   mappings in the requested window are considered.
 #' @param timeseries_id Optional basic timeseries ID. When supplied,
 #'   `downloadNESDIS()` acts as a `source_fx` adapter and returns only the
 #'   `datetime` and `value` columns for that timeseries. Measurements are then
 #'   left for [getNewContinuous()] or [synchronize_continuous()] to manage;
 #'   live LRGS transmissions are still archived before parsing.
+#'   When successive route versions repeat an observation, the later version
+#'   supplies the adapter value.
 #' @param start_datetime Optional start of the LRGS query window. When omitted,
 #'   the latest successful route query is used with the configured overlap.
 #' @param end_datetime End of the query window. Defaults to the current time.
@@ -198,7 +201,7 @@ downloadNESDIS <- function(
   }
 
   route_ids <- nesdis_validate_route_ids(transmission_route_id)
-  routes <- nesdis_get_routes(con, route_ids, end_datetime)
+  routes <- nesdis_get_routes(con, route_ids, end_datetime, start_datetime)
   if (nrow(routes) == 0L) {
     stop("downloadNESDIS: No configured GOES DCS routes were found.")
   }
@@ -209,24 +212,12 @@ downloadNESDIS <- function(
     mappings <- mappings[timeseries_id == adapter_timeseries_id]
     if (nrow(mappings) == 0L) {
       stop(
-        "downloadNESDIS: No enabled, currently effective GOES DCS mapping ",
+        "downloadNESDIS: No enabled GOES DCS mapping in the requested period ",
         "was found for timeseries_id ",
         adapter_timeseries_id,
         "."
       )
     }
-    mapped_route_ids <- unique(mappings$transmission_route_id)
-    if (length(mapped_route_ids) != 1L) {
-      stop(
-        "downloadNESDIS: timeseries_id ",
-        adapter_timeseries_id,
-        " has mappings to more than one currently effective route. Pass a ",
-        "single transmission_route_id or correct the overlapping mappings."
-      )
-    }
-    routes <- routes[
-      transmission_route_id == mapped_route_ids[[1L]]
-    ]
   }
   routes <- routes[
     routes$transmission_route_id %in% mappings$transmission_route_id,
@@ -267,8 +258,7 @@ downloadNESDIS <- function(
     difference_seconds = mapping_difference_seconds
   )[!is.na(difference_seconds)]
   if (nrow(mapping_lookback)) {
-    mapping_lookback <- mapping_lookback[
-      ,
+    mapping_lookback <- mapping_lookback[,
       .(mapping_lookback_seconds = max(difference_seconds)),
       by = transmission_route_id
     ]
@@ -294,17 +284,28 @@ downloadNESDIS <- function(
     sort = FALSE
   )
   routes[, query_until := end_datetime]
+  routes[
+    !is.na(end_datetime_setup) & end_datetime_setup < query_until,
+    query_until := end_datetime_setup
+  ]
   if (is.null(start_datetime)) {
     routes[,
       query_since := as.POSIXct(
         ifelse(
           is.na(last_query_until),
-          as.numeric(query_until - max_days * 86400),
+          as.numeric(end_datetime - max_days * 86400),
           as.numeric(last_query_until - overlap_minutes * 60)
         ),
         origin = "1970-01-01",
         tz = "UTC"
       )
+    ]
+    # Finish a recently closed version once. Its successor has its own cursor.
+    routes <- routes[
+      is.na(end_datetime_setup) |
+        end_datetime_setup > end_datetime |
+        (end_datetime_setup > end_datetime - max_days * 86400 &
+          (is.na(last_query_until) | last_query_until < end_datetime_setup))
     ]
   } else {
     routes[, query_since := start_datetime]
@@ -321,28 +322,44 @@ downloadNESDIS <- function(
       )
     ]
   }
-  routes[
-    query_since < start_datetime_setup,
-    query_since := start_datetime_setup
-  ]
   routes[, result_since := query_since]
-  routes[, query_since := as.POSIXct(
-    as.numeric(query_since) - mapping_lookback_seconds,
-    origin = "1970-01-01",
-    tz = "UTC"
-  )]
+  routes[, result_until := end_datetime]
+  routes[,
+    query_since := as.POSIXct(
+      as.numeric(query_since) - mapping_lookback_seconds,
+      origin = "1970-01-01",
+      tz = "UTC"
+    )
+  ]
   routes[
     query_since < start_datetime_setup,
     query_since := start_datetime_setup
   ]
-  if (any(routes$result_since >= routes$query_until)) {
-    bad <- routes$result_since >= routes$query_until
-    stop(
-      "downloadNESDIS: The effective setup period leaves no query window for ",
-      "route(s) ",
-      paste(routes$transmission_route_id[bad], collapse = ", "),
-      "."
-    )
+  routes <- routes[query_since < query_until & result_since < query_until]
+  if (!nrow(routes)) {
+    stop("downloadNESDIS: The effective route periods leave no query window.")
+  }
+  if (adapter_mode && nrow(routes) > 1L) {
+    periods <- routes[order(start_datetime_setup)]
+    prior_end <- cummax(c(
+      -Inf,
+      utils::head(
+        ifelse(
+          is.na(periods$end_datetime_setup),
+          Inf,
+          as.numeric(periods$end_datetime_setup)
+        ),
+        -1L
+      )
+    ))
+    if (any(as.numeric(periods$start_datetime_setup) < prior_end)) {
+      stop(
+        "downloadNESDIS: timeseries_id ",
+        adapter_timeseries_id,
+        " has mappings to overlapping effective routes. Pass a single ",
+        "transmission_route_id or correct the overlapping mappings."
+      )
+    }
   }
 
   dcp_addresses <- unique(routes$platform_identifier)
@@ -383,8 +400,33 @@ downloadNESDIS <- function(
     )
   }
 
-  for (dcp_address in dcp_addresses) {
-    group_routes <- routes[platform_identifier == dcp_address]
+  # A platform can change LRGS endpoints without changing its address.
+  # Fetch once for versions with the same transport settings.
+  fetch_groups <- if (from_storage || !is.null(supplied_messages)) {
+    split(seq_len(nrow(routes)), routes$platform_identifier)
+  } else {
+    key <- vapply(
+      seq_len(nrow(routes)),
+      function(i) {
+        cfg <- nesdis_parse_json_object(routes$route_config[[i]])
+        as.character(jsonlite::toJSON(
+          list(
+            routes$platform_identifier[[i]],
+            cfg$lrgs_servers,
+            cfg$lrgs_port,
+            cfg$lrgs_timezone_offset_hours,
+            cfg$timeout_seconds
+          ),
+          auto_unbox = TRUE
+        ))
+      },
+      character(1)
+    )
+    split(seq_len(nrow(routes)), key)
+  }
+  for (indices in fetch_groups) {
+    group_routes <- routes[indices]
+    dcp_address <- group_routes$platform_identifier[[1L]]
     group_since <- min(group_routes$query_since)
     group_until <- max(group_routes$query_until)
 
@@ -440,15 +482,14 @@ downloadNESDIS <- function(
               dcp_address = dcp_address,
               message = raw_message,
               source_server = result$server,
-              source_metadata = result$source_metadata %||% list()
+              source_metadata = result$source_metadata %||% list(),
+              setup_periods = group_routes
             )
             result$source_metadata <- utils::modifyList(
               result$source_metadata %||% list(),
               list(
-                transmissions_archived =
-                  archive_result$transmissions_archived,
-                transmissions_newly_stored =
-                  archive_result$transmissions_inserted
+                transmissions_archived = archive_result$transmissions_archived,
+                transmissions_newly_stored = archive_result$transmissions_inserted
               )
             )
             result
@@ -496,22 +537,52 @@ downloadNESDIS <- function(
     }
 
     raw_message <- fetch_result$message %||% ""
-    payload_bytes <- length(charToRaw(enc2utf8(raw_message)))
+    payloads <- nesdis_split_stored_payloads(raw_message, dcp_address)
 
     for (route_row in seq_len(nrow(group_routes))) {
       route <- group_routes[route_row]
       route_mappings <- mappings[
         transmission_route_id == route$transmission_route_id
       ]
+      # Select on the LRGS header time before parsing. Consecutive versions
+      # can use incompatible payload formats and data timestamps.
+      route_message <- if (nrow(payloads)) {
+        paste(
+          payloads[
+            transmission_datetime >= route$query_since &
+              transmission_datetime <= route$query_until &
+              (is.na(route$end_datetime_setup) |
+                transmission_datetime < route$end_datetime_setup),
+            payload_text
+          ],
+          collapse = "\n"
+        )
+      } else {
+        raw_message
+      }
+      payload_bytes <- nchar(enc2utf8(route_message), type = "bytes")
 
       parsed <- tryCatch(
-        nesdis_parse_dispatch(
-          message = raw_message,
-          dcp_address = dcp_address,
-          message_format = route$message_format,
-          route_config = route$route_config[[1L]],
-          parser = parser
-        ),
+        {
+          if (
+            nzchar(raw_message) && !nrow(payloads) && nrow(group_routes) > 1L
+          ) {
+            stop(
+              "Versioned GOES payloads require a valid LRGS transmission header."
+            )
+          }
+          if (nrow(payloads) && !nzchar(route_message)) {
+            nesdis_empty_parsed_data()
+          } else {
+            nesdis_parse_dispatch(
+              message = route_message,
+              dcp_address = dcp_address,
+              message_format = route$message_format,
+              route_config = route$route_config[[1L]],
+              parser = parser
+            )
+          }
+        },
         error = identity
       )
 
@@ -558,7 +629,7 @@ downloadNESDIS <- function(
       transmissions_received <- attr(parsed, "transmissions_received") %||% 0L
       route_data <- nesdis_apply_mappings(parsed, route_mappings)
       route_data <- route_data[
-        datetime >= route$result_since & datetime <= route$query_until
+        datetime >= route$result_since & datetime <= route$result_until
       ]
       if (nrow(route_data) > 0L) {
         data_index <- data_index + 1L
@@ -635,18 +706,29 @@ downloadNESDIS <- function(
     }
     adapter_data <- data[
       timeseries_id == adapter_timeseries_id,
-      .(datetime, value)
+      .(transmission_route_id, datetime, value)
     ]
-    data.table::setorder(adapter_data, datetime)
-    duplicate_datetimes <- duplicated(adapter_data$datetime)
-    if (any(duplicate_datetimes)) {
-      stop(
-        "downloadNESDIS: The configured mapping produced duplicate datetimes ",
-        "for timeseries_id ",
-        adapter_timeseries_id,
-        "."
-      )
+    if (anyDuplicated(adapter_data$datetime)) {
+      if (
+        anyDuplicated(adapter_data, by = c("transmission_route_id", "datetime"))
+      ) {
+        stop(
+          "downloadNESDIS: The configured mapping produced duplicate datetimes ",
+          "for timeseries_id ",
+          adapter_timeseries_id,
+          "."
+        )
+      }
+      # Effective periods cannot overlap in adapter mode, so the later route
+      # necessarily received its copy in a later transmission.
+      route_order <- routes[order(start_datetime_setup), transmission_route_id]
+      adapter_data <- adapter_data[
+        order(match(transmission_route_id, route_order), decreasing = TRUE)
+      ]
+      adapter_data <- unique(adapter_data, by = "datetime")
     }
+    adapter_data[, transmission_route_id := NULL]
+    data.table::setorder(adapter_data, datetime)
     attr(adapter_data, "transmission_import_run_ids") <- adapter_run_ids
     return(adapter_data)
   }
@@ -714,14 +796,23 @@ nesdis_validate_timeseries_id <- function(timeseries_id) {
 
 #' @keywords internal
 #' @noRd
-nesdis_get_routes <- function(con, route_ids, effective_at) {
+nesdis_get_routes <- function(
+  con,
+  route_ids,
+  effective_at,
+  start_datetime = NULL
+) {
   route_filter <- if (is.null(route_ids)) {
     ""
   } else {
     paste0(
-      " AND r.transmission_route_id IN (",
+      " AND EXISTS (
+         SELECT 1 FROM public.locations_metadata_transmission_routes selected
+         WHERE selected.transmission_setup_id = r.transmission_setup_id
+           AND selected.route_name = r.route_name
+           AND selected.transmission_route_id IN (",
       paste(route_ids, collapse = ", "),
-      ")"
+      "))"
     )
   }
   sql <- paste0(
@@ -732,8 +823,10 @@ nesdis_get_routes <- function(con, route_ids, effective_at) {
        r.route_config::text AS route_config,
        r.route_name,
        s.platform_identifier,
-       s.start_datetime AS start_datetime_setup,
-       s.end_datetime AS end_datetime_setup,
+       greatest(s.start_datetime, r.start_datetime) AS start_datetime_setup,
+       least(s.end_datetime, r.end_datetime) AS end_datetime_setup,
+       s.start_datetime AS setup_start,
+       s.end_datetime AS setup_end,
        s.location_id
      FROM public.locations_metadata_transmission_routes r
      JOIN public.locations_metadata_transmission_setups s
@@ -741,15 +834,25 @@ nesdis_get_routes <- function(con, route_ids, effective_at) {
      JOIN instruments.transmission_methods tm
        ON tm.transmission_method_id = s.transmission_method_id
      WHERE tm.method_code = 'GOES_DCS'
-       AND s.start_datetime <= $1
-       AND (s.end_datetime IS NULL OR s.end_datetime > $1)",
+       AND greatest(s.start_datetime, r.start_datetime) < $1
+       AND (least(s.end_datetime, r.end_datetime) IS NULL OR
+            greatest(s.start_datetime, r.start_datetime) < least(s.end_datetime, r.end_datetime))",
+    if (!is.null(start_datetime)) {
+      " AND (least(s.end_datetime, r.end_datetime) IS NULL OR least(s.end_datetime, r.end_datetime) > $2)"
+    } else {
+      ""
+    },
     route_filter,
     " ORDER BY r.transmission_route_id"
   )
   data.table::as.data.table(DBI::dbGetQuery(
     con,
     sql,
-    params = list(effective_at)
+    params = if (is.null(start_datetime)) {
+      list(effective_at)
+    } else {
+      list(effective_at, start_datetime)
+    }
   ))
 }
 
@@ -901,7 +1004,7 @@ nesdis_cache_dir <- function() {
 
 #' @keywords internal
 #' @noRd
-nesdis_find_cached_payload <- function(dcp_address, since, until) {
+nesdis_find_cached_payload <- function(dcp_address, since, until, transport) {
   cache_dir <- nesdis_cache_dir()
   if (!dir.exists(cache_dir)) {
     return(NULL)
@@ -923,6 +1026,7 @@ nesdis_find_cached_payload <- function(dcp_address, since, until) {
     if (
       !is.list(cached) ||
         !identical(cached$dcp_address, dcp_address) ||
+        !identical(cached$transport, transport) ||
         is.null(cached$since) ||
         is.null(cached$until) ||
         is.null(cached$result)
@@ -958,22 +1062,16 @@ nesdis_find_cached_payload <- function(dcp_address, since, until) {
 
 #' @keywords internal
 #' @noRd
-nesdis_save_cached_payload <- function(dcp_address, since, until, result) {
+nesdis_save_cached_payload <- function(
+  dcp_address,
+  since,
+  until,
+  result,
+  transport
+) {
   cache_dir <- nesdis_cache_dir()
   dir.create(cache_dir, recursive = TRUE, showWarnings = FALSE)
-  cache_file <- file.path(
-    cache_dir,
-    paste0(
-      dcp_address,
-      "_",
-      format(since, "%Y%m%dT%H%M%S", tz = "UTC"),
-      "_",
-      format(until, "%Y%m%dT%H%M%S", tz = "UTC"),
-      "_",
-      Sys.getpid(),
-      ".rds"
-    )
-  )
+  cache_file <- tempfile(paste0(dcp_address, "_"), cache_dir, ".rds")
   temporary_file <- tempfile(
     pattern = paste0(dcp_address, "_"),
     tmpdir = cache_dir,
@@ -983,6 +1081,7 @@ nesdis_save_cached_payload <- function(dcp_address, since, until, result) {
   saveRDS(
     list(
       dcp_address = dcp_address,
+      transport = transport,
       since = since,
       until = until,
       cached_at = Sys.time(),
@@ -1042,16 +1141,27 @@ nesdis_store_payloads <- function(
   dcp_address,
   message,
   source_server,
-  source_metadata
+  source_metadata,
+  setup_periods
 ) {
   payloads <- nesdis_split_stored_payloads(message, dcp_address)
-  transmission_store_payloads(
-    con = con,
-    transmission_setup_ids = transmission_setup_ids,
-    payloads = payloads,
-    source_server = source_server,
-    source_metadata = source_metadata
-  )
+  counts <- c(transmissions_archived = 0L, transmissions_inserted = 0L)
+  for (id in transmission_setup_ids) {
+    setup_row <- match(id, setup_periods$transmission_setup_id)
+    setup <- setup_periods[setup_row, , drop = FALSE]
+    stored <- transmission_store_payloads(
+      con = con,
+      transmission_setup_ids = id,
+      payloads = payloads[
+        transmission_datetime >= setup$setup_start &
+          (is.na(setup$setup_end) | transmission_datetime < setup$setup_end)
+      ],
+      source_server = source_server,
+      source_metadata = source_metadata
+    )
+    counts <- counts + unlist(stored[names(counts)], use.names = FALSE)
+  }
+  as.list(counts)
 }
 
 #' Retrieve archived LRGS transmissions for replay
@@ -1186,11 +1296,17 @@ nesdis_fetch_cached <- function(
     stop("downloadNESDIS: archive must be NULL or a function.")
   }
 
+  transport <- list(
+    servers = as.character(unlist(servers, use.names = FALSE)),
+    port = as.integer(port),
+    timezone_offset = as.numeric(timezone_offset)
+  )
   if (cache) {
     cached <- nesdis_find_cached_payload(
       dcp_address,
       fetch_since,
-      fetch_until
+      fetch_until,
+      transport
     )
     if (!is.null(cached)) {
       result <- cached$result
@@ -1232,7 +1348,8 @@ nesdis_fetch_cached <- function(
       dcp_address,
       fetch_since,
       fetch_until,
-      result
+      result,
+      transport
     )
   }
   result
@@ -1395,14 +1512,13 @@ nesdis_fetch_lrgs <- function(
       ],
       collapse = "\n"
     )
-    command_failed <- !identical(status, 0L) || (
-      !has_payload &&
+    command_failed <- !identical(status, 0L) ||
+      (!has_payload &&
         grepl(
           "exception|error|unable to|failed",
           diagnostic_text,
           ignore.case = TRUE
-        )
-    )
+        ))
     attempts[[server]] <- list(
       status = status,
       payload_bytes = length(charToRaw(enc2utf8(message_text))),
@@ -1571,7 +1687,8 @@ nesdis_resolve_client_path <- function(
           full.names = TRUE
         )
         matches[
-          basename(matches) %in% launcher_names &
+          basename(matches) %in%
+            launcher_names &
             basename(dirname(matches)) == "bin"
         ]
       }
@@ -2396,12 +2513,14 @@ nesdis_parse_shef <- function(message, dcp_address, config = list()) {
 
   result <- data.table::rbindlist(parsed_lines, fill = TRUE)
   if (timestamp_floor_seconds > 0) {
-    result[, datetime := as.POSIXct(
-      floor(as.numeric(datetime) / timestamp_floor_seconds) *
-        timestamp_floor_seconds,
-      origin = "1970-01-01",
-      tz = "UTC"
-    )]
+    result[,
+      datetime := as.POSIXct(
+        floor(as.numeric(datetime) / timestamp_floor_seconds) *
+          timestamp_floor_seconds,
+        origin = "1970-01-01",
+        tz = "UTC"
+      )
+    ]
   }
   data.table::setorder(result, source_field, datetime, transmission_order)
   result <- result[, .SD[.N], by = .(source_field, datetime)]

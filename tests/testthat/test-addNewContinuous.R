@@ -1,4 +1,4 @@
-test_that("addNewContinuous inserts a new measurement", {
+test_that("addNewContinuous inserts and overwrites data.table measurements", {
   con <- connect_test()
   on.exit(DBI::dbDisconnect(con), add = TRUE, after = TRUE)
 
@@ -28,29 +28,39 @@ test_that("addNewContinuous inserts a new measurement", {
   }
 
   new_datetime <- last_row$datetime + lubridate::dhours(1)
-  df <- data.frame(
-    datetime = new_datetime,
-    value = last_row$value + 0.123
+  df <- data.table::data.table(
+    datetime = new_datetime + lubridate::dhours(0:5),
+    value = last_row$value + seq_len(6) * 0.123
   )
   if (!is.na(last_row$period)) {
-    df$period <- last_row$period
+    df$period <- rep(last_row$period, nrow(df))
   }
+  expect_true(data.table::is.data.table(df))
 
   active <- dbTransBegin(con)
   on.exit(DBI::dbExecute(con, "ROLLBACK;"), add = TRUE, after = FALSE)
 
-  addNewContinuous(tsid, df, con = con, overwrite = "no")
+  expect_no_warning(addNewContinuous(tsid, df, con = con, overwrite = "no"))
+  expect_true(data.table::is.data.table(df))
 
   inserted <- DBI::dbGetQuery(
     con,
-    "SELECT COUNT(*) FROM continuous.measurements_continuous WHERE timeseries_id = $1 AND datetime = $2",
+    "SELECT COUNT(*) FROM continuous.measurements_continuous
+     WHERE timeseries_id = $1
+       AND datetime >= $2
+       AND datetime < $2 + INTERVAL '6 hours'",
     params = list(tsid, new_datetime)
   )[[1]]
-  expect_equal(inserted, 1)
+  expect_equal(inserted, 6)
 
   replacement <- df
   replacement$value <- replacement$value + 1
-  addNewContinuous(tsid, replacement, con = con, overwrite = "conflict")
+  expect_no_warning(addNewContinuous(
+    tsid,
+    replacement,
+    con = con,
+    overwrite = "conflict"
+  ))
 
   overwritten <- DBI::dbGetQuery(
     con,
@@ -96,14 +106,16 @@ test_that("addNewContinuous errors when datetime is missing", {
   if (is.na(tsid)) {
     testthat::skip("No timeseries data available for addNewContinuous test.")
   }
+  input <- data.frame(value = 1)
   expect_error(
     addNewContinuous(
       tsid,
-      data.frame(value = 1),
+      input,
       con = con
     ),
     "must contain a column named 'datetime'"
   )
+  expect_false(data.table::is.data.table(input))
 })
 
 test_that("addNewContinuous rejects compound timeseries", {
