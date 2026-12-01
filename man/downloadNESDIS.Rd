@@ -34,7 +34,9 @@ mappings in the requested window are considered.}
 \code{downloadNESDIS()} acts as a \code{source_fx} adapter and returns only the
 \code{datetime} and \code{value} columns for that timeseries. Measurements are then
 left for \code{\link[=getNewContinuous]{getNewContinuous()}} or \code{\link[=synchronize_continuous]{synchronize_continuous()}} to manage;
-live LRGS transmissions are still archived before parsing.}
+live LRGS transmissions are still archived before parsing.
+When successive route versions repeat an observation, the later version
+supplies the adapter value.}
 
 \item{start_datetime}{Optional start of the LRGS query window. When omitted,
 the latest successful route query is used with the configured overlap.}

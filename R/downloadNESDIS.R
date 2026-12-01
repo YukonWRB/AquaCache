@@ -77,6 +77,8 @@
 #'   `datetime` and `value` columns for that timeseries. Measurements are then
 #'   left for [getNewContinuous()] or [synchronize_continuous()] to manage;
 #'   live LRGS transmissions are still archived before parsing.
+#'   When successive route versions repeat an observation, the later version
+#'   supplies the adapter value.
 #' @param start_datetime Optional start of the LRGS query window. When omitted,
 #'   the latest successful route query is used with the configured overlap.
 #' @param end_datetime End of the query window. Defaults to the current time.
@@ -704,18 +706,29 @@ downloadNESDIS <- function(
     }
     adapter_data <- data[
       timeseries_id == adapter_timeseries_id,
-      .(datetime, value)
+      .(transmission_route_id, datetime, value)
     ]
-    data.table::setorder(adapter_data, datetime)
-    duplicate_datetimes <- duplicated(adapter_data$datetime)
-    if (any(duplicate_datetimes)) {
-      stop(
-        "downloadNESDIS: The configured mapping produced duplicate datetimes ",
-        "for timeseries_id ",
-        adapter_timeseries_id,
-        "."
-      )
+    if (anyDuplicated(adapter_data$datetime)) {
+      if (
+        anyDuplicated(adapter_data, by = c("transmission_route_id", "datetime"))
+      ) {
+        stop(
+          "downloadNESDIS: The configured mapping produced duplicate datetimes ",
+          "for timeseries_id ",
+          adapter_timeseries_id,
+          "."
+        )
+      }
+      # Effective periods cannot overlap in adapter mode, so the later route
+      # necessarily received its copy in a later transmission.
+      route_order <- routes[order(start_datetime_setup), transmission_route_id]
+      adapter_data <- adapter_data[
+        order(match(transmission_route_id, route_order), decreasing = TRUE)
+      ]
+      adapter_data <- unique(adapter_data, by = "datetime")
     }
+    adapter_data[, transmission_route_id := NULL]
+    data.table::setorder(adapter_data, datetime)
     attr(adapter_data, "transmission_import_run_ids") <- adapter_run_ids
     return(adapter_data)
   }

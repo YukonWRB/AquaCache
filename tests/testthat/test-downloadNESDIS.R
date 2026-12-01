@@ -936,6 +936,71 @@ test_that("timeseries adapter returns the standard source_fx contract", {
   expect_false(recorded$source_metadata$measurement_write_completed)
 })
 
+test_that("the later route version wins when payloads repeat an observation", {
+  change_at <- as.POSIXct("2026-07-09 13:00:00", tz = "UTC")
+  routes <- data.table::data.table(
+    transmission_route_id = c(101L, 100L),
+    transmission_setup_id = c(11L, 12L),
+    message_format = "SHEF",
+    route_config = "{}",
+    route_name = "test route",
+    platform_identifier = c("47002136", "47002135"),
+    start_datetime_setup = c(change_at - 86400, change_at),
+    end_datetime_setup = c(change_at, as.POSIXct(NA, tz = "UTC")),
+    location_id = 1L
+  )
+  mappings <- data.table::data.table(
+    transmission_mapping_id = c(1L, 2L),
+    transmission_route_id = routes$transmission_route_id,
+    source_field = "TA",
+    timeseries_id = 9001L,
+    value_multiplier = 1,
+    value_offset = 0,
+    missing_values = "[]",
+    mapping_config = "{}"
+  )
+  local_mocked_bindings(
+    nesdis_get_routes = function(...) routes,
+    nesdis_get_mappings = function(...) mappings,
+    nesdis_get_cursors = function(...) {
+      data.table::data.table(
+        transmission_route_id = integer(),
+        last_query_until = as.POSIXct(character(), tz = "UTC")
+      )
+    },
+    nesdis_record_import_run = function(con, route, ...) {
+      route$transmission_route_id
+    },
+    .package = "AquaCache"
+  )
+
+  # The new platform sorts first, but its 13:00 transmission repeats the
+  # 12:00 observation with a corrected value.
+  out <- downloadNESDIS(
+    timeseries_id = 9001L,
+    start_datetime = change_at - 7200,
+    end_datetime = change_at + 3600,
+    con = structure(list(), class = "mock_con"),
+    raw_messages = c(
+      "47002136" = make_lrgs_shef_line(
+        "47002136",
+        "26190120000",
+        ":TA 0 I60 12 11"
+      ),
+      "47002135" = make_lrgs_shef_line(
+        "47002135",
+        "26190130000",
+        ":TA 0 I60 13 12.5"
+      )
+    )
+  )
+
+  expect_named(out, c("datetime", "value"))
+  expect_equal(out$datetime, change_at + c(-7200, -3600, 0))
+  expect_equal(out$value, c(11, 12.5, 13))
+  expect_setequal(attr(out, "transmission_import_run_ids"), c(100L, 101L))
+})
+
 test_that("NESDIS cursor requires live completed measurement writes", {
   statement <- NULL
   local_mocked_bindings(
