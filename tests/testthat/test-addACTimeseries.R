@@ -1,12 +1,24 @@
-test_that("addACTimeseries accepts mixed missing and valid sub-locations", {
-  next_timeseries_id <- 200L
+test_that("addACTimeseries accepts integer IDs and mixed sub-locations", {
+  inserted_locations <- list()
 
   local_mocked_bindings(
     dbGetQuery = function(con, statement, params = NULL, ...) {
-      if (grepl("SELECT location_id FROM public.locations", statement, fixed = TRUE)) {
+      if (
+        grepl(
+          "SELECT location_id FROM public.locations",
+          statement,
+          fixed = TRUE
+        )
+      ) {
         return(data.frame(location_id = 1L))
       }
-      if (grepl("SELECT location_code, name FROM public.locations", statement, fixed = TRUE)) {
+      if (
+        grepl(
+          "SELECT location_code, name FROM public.locations",
+          statement,
+          fixed = TRUE
+        )
+      ) {
         return(data.frame(location_code = "LOC-1", name = "Location 1"))
       }
       if (grepl("public.sub_locations", statement, fixed = TRUE)) {
@@ -24,14 +36,36 @@ test_that("addACTimeseries accepts mixed missing and valid sub-locations", {
       if (grepl("continuous.aggregation_types", statement, fixed = TRUE)) {
         return(data.frame(aggregation_type_id = 1L))
       }
-      if (grepl("to_regclass('public.qc_rule_capabilities')", statement, fixed = TRUE)) {
+      if (
+        grepl(
+          "to_regclass('public.qc_rule_capabilities')",
+          statement,
+          fixed = TRUE
+        )
+      ) {
         return(data.frame(available = FALSE))
       }
+      if (
+        grepl("SELECT z_id FROM public.locations_z", statement, fixed = TRUE)
+      ) {
+        if (grepl("sub_location_id IS NULL", statement, fixed = TRUE)) {
+          return(data.frame(z_id = 10L))
+        }
+        if (grepl("sub_location_id = '7'", statement, fixed = TRUE)) {
+          return(data.frame(z_id = 11L))
+        }
+      }
       if (grepl("INSERT INTO continuous.timeseries", statement, fixed = TRUE)) {
-        next_timeseries_id <<- next_timeseries_id + 1L
-        return(data.frame(timeseries_id = next_timeseries_id))
+        inserted_locations[[length(inserted_locations) + 1L]] <<- params[1:3]
+        return(data.frame(timeseries_id = 200L + length(inserted_locations)))
       }
       stop("Unexpected query in addACTimeseries test: ", statement)
+    },
+    dbExecute = function(con, statement, params = NULL, ...) {
+      if (grepl("INSERT INTO public.locations_z", statement, fixed = TRUE)) {
+        return(1L)
+      }
+      stop("Unexpected statement in addACTimeseries test: ", statement)
     },
     .package = "DBI"
   )
@@ -49,13 +83,13 @@ test_that("addACTimeseries accepts mixed missing and valid sub-locations", {
 
   expect_no_warning(suppressMessages(addACTimeseries(
     start_datetime = rep(as.POSIXct("2026-01-01", tz = "UTC"), 2),
-    location = c(1, 1),
+    location = c(1L, 1L),
     sub_location = c(NA_integer_, 7L),
-    z = c(NA_real_, NA_real_),
-    parameter = c(1, 1),
-    media = c(1, 1),
+    z = c(0L, 0L),
+    parameter = c(1L, 1L),
+    media = c(1L, 1L),
     matrix_state_id = c(1L, 1L),
-    sensor_priority = c(1, 1),
+    sensor_priority = c(1L, 1L),
     aggregation_type = c("instantaneous", "instantaneous"),
     record_rate = c("1 hour", "1 hour"),
     share_with = c("public_reader", "public_reader"),
@@ -63,4 +97,8 @@ test_that("addACTimeseries accepts mixed missing and valid sub-locations", {
     note = c(NA_character_, NA_character_),
     con = structure(list(), class = "mock_con")
   )))
+  expect_identical(
+    inserted_locations,
+    list(list(1L, NA_integer_, 10L), list(1L, 7L, 11L))
+  )
 })

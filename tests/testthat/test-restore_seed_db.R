@@ -100,6 +100,14 @@ test_that("public_reader role bootstrap creates or updates the login", {
 })
 
 
+test_that("seed restore grants public_reader access to AquaLink notifications", {
+  excluded_tables <- aquacache_restore_seed_excluded_tables()
+
+  expect_true("application.feedback" %in% excluded_tables)
+  expect_false("application.notifications" %in% excluded_tables)
+})
+
+
 test_that("restore role helper always runs create-or-alter block", {
   sql_seen <- NULL
   con <- structure(list(), class = "dummy_connection")

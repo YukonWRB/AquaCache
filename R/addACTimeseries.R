@@ -261,7 +261,7 @@ addACTimeseries <- function(
     # Check that every location in 'location' already exists
     new_locs <- NULL
     loc_tbl <- NULL
-    if (inherits(location, "numeric")) {
+    if (is.numeric(location)) {
       exist_locs <- DBI::dbGetQuery(
         con,
         "SELECT location_id FROM public.locations"
@@ -314,7 +314,7 @@ addACTimeseries <- function(
   }
 
   if (any(!is.na(z))) {
-    if (!inherits(z, "numeric")) {
+    if (!is.numeric(z)) {
       stop("z must be a numeric vector or left as NA")
     }
   }
@@ -325,7 +325,7 @@ addACTimeseries <- function(
   if (any(is.na(parameter))) {
     stop("parameter cannot contain NA values")
   } else {
-    if (!inherits(parameter, "numeric")) {
+    if (!is.numeric(parameter)) {
       stop("parameter must be a numeric vector")
     }
     if (length(parameter) == 1 && maxlength > 1) {
@@ -350,7 +350,7 @@ addACTimeseries <- function(
   if (any(is.na(media))) {
     stop("media cannot contain NA values")
   } else {
-    if (!inherits(media, "numeric")) {
+    if (!is.numeric(media)) {
       stop("media must be a numeric vector")
     }
     if (length(media) == 1 && maxlength > 1) {
@@ -384,11 +384,11 @@ addACTimeseries <- function(
   }
 
   if (any(is.na(sensor_priority))) {
-    if (!inherits(sensor_priority, "numeric")) {
+    if (!is.numeric(sensor_priority)) {
       stop("sensor_priority must be a numeric vector")
     }
     sensor_priority[is.na(sensor_priority)] <- 1
-  } else if (!inherits(sensor_priority, "numeric")) {
+  } else if (!is.numeric(sensor_priority)) {
     stop("sensor_priority must be a numeric vector")
   }
   if (length(sensor_priority) == 1 && maxlength > 1) {
@@ -540,7 +540,7 @@ addACTimeseries <- function(
       if (is.na(loc_label) || loc_label == "") {
         loc_label <- loc_match$name[1]
       }
-    } else if (inherits(loc_id, "numeric")) {
+    } else if (is.numeric(loc_id)) {
       loc_info <- DBI::dbGetQuery(
         con,
         "SELECT location_code, name FROM public.locations WHERE location_id = $1;",
@@ -897,12 +897,11 @@ addACTimeseries <- function(
           "Failed to add new data for location ",
           loc_label,
           " and parameter ",
-          add$parameter_id,
+          parameter[i],
           ". Returned error: ",
-          e$message
+          conditionMessage(e)
         )
       }
     )
   } #End of loop iterating over each new  timeseries entry
-
 }
