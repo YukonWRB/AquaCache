@@ -19,7 +19,7 @@ test_that("station catalogue requests use the same identifier classification", {
       observed$query <- query
       response
     },
-    .env = asNamespace("AquaCache")
+    .package = "AquaCache"
   )
 
   result <- downloadECCCStations(27950)
