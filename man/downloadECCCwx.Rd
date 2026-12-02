@@ -14,9 +14,13 @@ downloadECCCwx(
 )
 }
 \arguments{
-\item{location}{An ECCC numeric Station ID (\code{STN_ID}) or seven-character Climate ID (\code{CLIMATE_IDENTIFIER}). Station metadata is available from the ECCC \code{climate-stations} GeoMet collection.}
+\item{location}{An ECCC numeric Station ID (\code{STN_ID}) or seven-character
+Climate ID (\code{CLIMATE_IDENTIFIER}). Station metadata is available from the
+ECCC \code{climate-stations} GeoMet collection.}
 
-\item{parameter}{The desired observation column. Existing weathercan-style names such as \code{"temp"}, \code{"wind_spd"}, \code{"wind_dir"}, \code{"mean_temp"}, and \code{"total_precip"} remain supported for compatibility.}
+\item{parameter}{The desired observation column. Existing weathercan-style
+names such as \code{"temp"}, \code{"wind_spd"}, \code{"wind_dir"}, \code{"mean_temp"}, and
+\code{"total_precip"} remain supported for compatibility.}
 
 \item{start_datetime}{Specify as class Date, POSIXct OR as character string which can be interpreted as POSIXct. If character, UTC offset of 0 will be assigned, otherwise conversion to UTC 0 will be performed on POSIXct class input. If date, time will default to 00:00 to capture whole day.}
 

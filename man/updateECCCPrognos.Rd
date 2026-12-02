@@ -17,20 +17,30 @@ updateECCCPrognos(
 }
 \arguments{
 \item{con}{An AquaCache database connection. When \code{NULL}, uses
-\code{AquaConnect()} and closes the connection afterward.}
+\code{\link[=AquaConnect]{AquaConnect()}} and closes the connection afterward.}
+
 \item{reference_time}{Latest acceptable model run time, in UTC.}
+
 \item{models}{Optional subset of \code{"HRDPS"}, \code{"RDPS"}, and \code{"GDPS"}.}
+
 \item{timeseries_ids}{Optional integer vector restricting configured series.}
+
 \item{max_run_age_hours}{How far back to search for a complete model run.}
+
 \item{attempts}{Number of attempts for each ECCC API request.}
+
 \item{quiet}{Suppress download progress messages.}
-\item{dry_run}{Download and transform forecasts without writing to the database.}
+
+\item{dry_run}{Download and transform forecasts without writing to the DB.}
 }
-\value{A data frame summarizing rows downloaded and written per timeseries.}
-\description{Downloads configured PROGNOS forecasts and upserts deterministic
-values into \code{continuous.forecasts}. Every configuration belongs to a
-dedicated forecast timeseries, separate from the corresponding observation
-timeseries. Configuration comes from active rows
-in the existing \code{continuous.timeseries_source_adapters} table whose
-\code{source_fx} is \code{"downloadECCCPrognos"}; no PROGNOS-specific database
-objects are required.}
+\value{
+A data frame summarizing rows downloaded and written per timeseries.
+}
+\description{
+Downloads configured PROGNOS forecasts and upserts deterministic values into
+\code{continuous.forecasts}. Each configuration must belong to a dedicated
+forecast timeseries, separate from its corresponding observation timeseries.
+Configuration is read from existing active
+\code{continuous.timeseries_source_adapters} rows whose \code{source_fx} is
+\code{"downloadECCCPrognos"}; no PROGNOS-specific database objects are required.
+}

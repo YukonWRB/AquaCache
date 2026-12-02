@@ -37,12 +37,11 @@ export(dbTransCheck)
 export(db_dump)
 export(downloadAquarius)
 export(downloadCaLDAS)
-export(downloadECCCwq)
-export(downloadECCCwx)
 export(downloadECCCObservations)
 export(downloadECCCPrognos)
 export(downloadECCCStations)
-export(updateECCCPrognos)
+export(downloadECCCwq)
+export(downloadECCCwx)
 export(downloadECCCwxMinute)
 export(downloadEQWin)
 export(downloadERA5)
@@ -106,6 +105,7 @@ export(snowConnect)
 export(sourceAdapterArgument)
 export(synchronize_continuous)
 export(synchronize_discrete)
+export(updateECCCPrognos)
 export(updateHydrometDocument)
 export(update_hydat)
 export(update_hydat_datums)
@@ -118,17 +118,15 @@ export(writeRaster)
 export(writeRaster_old)
 import(data.table)
 importFrom(Rcpp,sourceCpp)
-importFrom(data.table,
-  ":=",
-  .BY,
-  .EACHI,
-  .GRP,
-  .I,
-  .N,
-  .NGRP,
-  .SD,
-  data.table
-)
+importFrom(data.table,":=")
+importFrom(data.table,.BY)
+importFrom(data.table,.EACHI)
+importFrom(data.table,.GRP)
+importFrom(data.table,.I)
+importFrom(data.table,.N)
+importFrom(data.table,.NGRP)
+importFrom(data.table,.SD)
+importFrom(data.table,data.table)
 importFrom(magrittr,"%>%")
 importFrom(rlang,.data)
 useDynLib(AquaCache, .registration = TRUE)

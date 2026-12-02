@@ -12,10 +12,18 @@ downloadECCCStations(
 )
 }
 \arguments{
-\item{stations}{Optional ECCC climate identifiers or numeric station IDs. When omitted, downloads the complete catalogue.}
+\item{stations}{Optional ECCC climate identifiers or numeric station IDs.
+When omitted, downloads the complete catalogue.}
+
 \item{api_url}{Base URL for the ECCC GeoMet OGC API.}
+
 \item{page_size}{Number of features requested per API page.}
+
 \item{attempts}{Number of attempts for each HTTP request.}
 }
-\value{A data frame of ECCC station metadata with lower-case field names.}
-\description{Downloads official ECCC climate-station metadata directly from GeoMet.}
+\value{
+A data frame of ECCC station metadata with lower-case field names.
+}
+\description{
+Download the ECCC climate-station catalogue from GeoMet
+}
