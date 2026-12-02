@@ -58,13 +58,13 @@ test_that("downloadECCCwx reuses a cached superset date range", {
     dlECCCwx_cache_dir = function() {
       cache_dir
     },
-    .env = asNamespace("AquaCache")
+    .package = "AquaCache"
   )
   testthat::local_mocked_bindings(
     downloadECCCObservations = function(...) {
       stop("downloadECCCwx should have used the cached superset file.")
     },
-    .env = asNamespace("AquaCache")
+    .package = "AquaCache"
   )
   testthat::local_mocked_bindings(
     dbGetQuery = function(con, statement, ...) {
