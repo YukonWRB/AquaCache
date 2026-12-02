@@ -76,6 +76,9 @@ are always refused as targets. The restore also ensures the cluster-level
 \code{public_reader} login role exists with password \code{"aquacache"} because
 AquaCache row-level security policies and grants can reference it during
 restore, and that login is useful for read-only applications.
+The role also receives access to \code{application.notifications}, which AquaLink
+queries when it starts. Activity, feedback, image, and measurement tables
+remain excluded.
 }
 \details{
 The restore is run through the PostgreSQL \code{psql} command line utility because

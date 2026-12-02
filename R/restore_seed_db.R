@@ -7,6 +7,9 @@
 #' `public_reader` login role exists with password `"aquacache"` because
 #' AquaCache row-level security policies and grants can reference it during
 #' restore, and that login is useful for read-only applications.
+#' The role also receives access to `application.notifications`, which AquaLink
+#' queries when it starts. Activity, feedback, image, and measurement tables
+#' remain excluded.
 #'
 #' The restore is run through the PostgreSQL `psql` command line utility because
 #' dumps created by `pg_dump` can contain `COPY` data, functions, triggers, and
@@ -309,28 +312,20 @@ restore_seed_db <- function(
     )
   }
 
-  # Insert a sample row into spatial.vectors
-  df <- data.frame(
-    feature_name = "sample_feature",
-    description = "This is a sample vector layer.",
-    x = 0,
-    y = 0,
-    stringsAsFactors = FALSE
-  )
-  test_vect <- terra::vect(
-    x = df,
-    geom = c("x", "y"),
-    crs = "EPSG:4326"
-  )
-  insertACVector(
-    con = target_con,
-    geom = test_vect,
-    layer_name = "sample_layer",
-    feature_name_col = "feature_name",
-    description_col = "description",
-    ask = FALSE,
-    overwrite = TRUE
-  )
+  # Seed one point over the existing connection. The geometry trigger calls
+  # PostGIS by name before the restored database has its default search path.
+  DBI::dbWithTransaction(target_con, {
+    DBI::dbExecute(target_con, "SET LOCAL search_path TO spatial, public")
+    DBI::dbExecute(
+      target_con,
+      "INSERT INTO spatial.vectors (layer_name, feature_name, description, geom, attributes)
+       VALUES ('sample_layer', 'sample_feature', 'This is a sample vector layer.',
+               ST_SetSRID(ST_MakePoint(0, 0), 4269), '{}'::jsonb)
+       ON CONFLICT (layer_name, feature_name, geom_type) DO UPDATE
+       SET description = EXCLUDED.description, geom = EXCLUDED.geom,
+           attributes = EXCLUDED.attributes"
+    )
+  })
 
   if (nhn) {
     # Download and insert the NHN basin polygons
@@ -366,13 +361,7 @@ restore_seed_db <- function(
     target_con,
     aquacache_public_reader_grants_sql(
       con = target_con,
-      excluded_tables = c(
-        "continuous.measurements_continuous",
-        "application.api_requests",
-        "application.feedback",
-        "application.images",
-        "application.notifications"
-      ),
+      excluded_tables = aquacache_restore_seed_excluded_tables(),
       excluded_functions = NULL,
       excluded_schemas = c(
         "audit"
@@ -849,6 +838,18 @@ aquacache_apply_patches <- function(con, current_patch, latest_patch) {
   }
 
   invisible(TRUE)
+}
+
+#' @keywords internal
+#' @noRd
+aquacache_restore_seed_excluded_tables <- function() {
+  # AquaLink reads application.notifications as public_reader during startup.
+  c(
+    "continuous.measurements_continuous",
+    "application.api_requests",
+    "application.feedback",
+    "application.images"
+  )
 }
 
 #' @keywords internal

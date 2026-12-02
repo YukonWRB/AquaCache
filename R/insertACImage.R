@@ -4,32 +4,49 @@
 #'
 #' Images auto-generated on a regular basis should be updated in the database using function [getNewImages()] instead of this function. For one-off images, read on.
 #'
-#' This function facilitates the addition of one image at a time to the database in the 'images' table. Each image must be linked to a specific location_id from the locations table. Adding an image directly to the database is not possible since the file must be converted to a binary object before loading. See [YGwater::getImage()] to get the image out again.
+#' Stores one image in `files.images` and extracts available metadata with
+#' [readACImageMetadata()]. Requires AquaCache database Patch 75. See
+#' [YGwater::getImage()] to retrieve a stored image.
 #'
-#' @param object Valid path including extension to the image to upload, or an object of class 'response' such as that provided by [downloadWSCImages()].
-#' @param datetime The datetime the image was taken at, as a POSIXct object or something that can be coerced to one. If not POSIXct timezone is assumed to be UTC.
+#' @param object Image path (including the extension), or an object of class
+#'   `response` such as that provided by [downloadWSCImages()]. The image bytes
+#'   are stored as supplied.
+#' @param datetime The capture time as POSIXct or a character timestamp in UTC.
+#'   When omitted, uses the embedded capture time if its UTC offset is known.
 #' @param image_type The image_type_id from table images_types corresponding to the image type. Pass as numeric, must match an entry in table 'image_types'
 #' @param fetch_datetime The datetime the image was retrieved (optional). If not POSIXct timezone is assumed to be UTC.
-#' @param img_series_id The img_series_id, from the table image_series, corresponding to the image location and type. Set NULL if the image is not linked to an image series - in that case you'll need to specify, at minimum, a latitude and longitude for the image OR associate it with a location.
-#' @param location The location_id with which to associate the document (must be in the database). Pass a location_id as a numeric. If img_series_id is specified, the location already associated is used. This parameter can also be left NULL if latitude and longitude are specified.
-#' @param latitude If no img_series_id exists yet AND not specifying a location: the latitude of the image. Pass as numeric.
-#' @param longitude If no img_series_id exists yet AND not specifying a location: the longitude of the image. Pass as numeric.
-#' @param description A description of the image. Pass as text, can be left NULL; consider also using the `tags` parameter.
-#' @param tags Tags to associate with the image. Pass as a character vector, one element per tag.
+#' @param img_series_id Optional identifier in `files.image_series`. The series
+#'   determines the linked location. For a one-off image, provide a location or
+#'   a coordinate pair if the image lacks usable GPS coordinates.
+#' @param location Identifier in `public.locations` to link to a one-off image.
+#'   Optional when image coordinates are available.
+#' @param latitude,longitude An explicit coordinate pair in decimal degrees.
+#'   For one-off images, a valid pair takes precedence over embedded coordinates
+#'   and linked site coordinates. Image series use their linked site coordinates.
+#' @param description Text description. When omitted, uses an embedded image
+#'   description if available.
+#' @param tags Character vector with one element per tag. When omitted, uses
+#'   embedded EXIF keywords if available.
 #' @param owner The owner of the image, matching the organization_id of table 'organizations'. Can be left NULL.
 #' @param contributor The contributor of the image, matching the organization_id of table 'organizations'. Pass as text, can be left NULL.
 #' @param share_with Which user groups should the image be shared with. Default is 'public_reader', the public group. Pass as a character vector, one element per group.
-#' @param azimuth_true Optional: the true azimuth of the image (direction the image was taken in. Pass as numeric.
+#' @param azimuth_true True-north camera direction in degrees. Defaults to the
+#'   embedded true-north bearing, when available.
 #' @param elevation_agl Optional: the elevation above ground level of the image in METERS. Pass as numeric.
-#' @param elevation_msl Optional: the elevation above mean sea level of the image in METERS. Pass as numeric.
+#' @param elevation_msl Camera elevation in meters relative to mean sea level.
+#'   Defaults to a sea-level height from metadata, then to the linked site elevation.
 #' @param con A connection to the database. Default NULL uses AquaConnect() and close the connection afterwards.
+#' @param return_id Return the saved image ID when `TRUE`.
+#' @param metadata Optional single row from [readACImageMetadata()]. Use the
+#'   original file's row when `object` is a converted image. When omitted, the
+#'   function reads metadata from `object`.
 #'
-#' @return TRUE if an image was properly added to the database.
+#' @return `TRUE` on success by default, or the saved image ID if `return_id` is `TRUE`.
 #' @export
 
 insertACImage <- function(
   object,
-  datetime,
+  datetime = NULL,
   image_type,
   fetch_datetime = NULL,
   img_series_id = NULL,
@@ -44,7 +61,9 @@ insertACImage <- function(
   azimuth_true = NULL,
   elevation_agl = NULL,
   elevation_msl = NULL,
-  con = NULL
+  con = NULL,
+  return_id = FALSE,
+  metadata = NULL
 ) {
   if (is.null(con)) {
     con <- AquaConnect(silent = TRUE)
@@ -137,12 +156,51 @@ insertACImage <- function(
     }
   }
 
-  if (inherits(datetime, "character")) {
+  if (inherits(object, "response")) {
+    extension <- tolower(tools::file_ext(sub("[?#].*$", "", object$url)))
+    file <- object$content
+    if (is.null(metadata) && is.raw(file) && length(file)) {
+      metadata_path <- tempfile(fileext = paste0(".", extension))
+      on.exit(unlink(metadata_path), add = TRUE)
+      writeBin(file, metadata_path)
+    }
+  } else if (is.character(object) && length(object) == 1L) {
+    extension <- tolower(tools::file_ext(object))
+    if (
+      !extension %in%
+        c("jpg", "jpeg", "png", "gif", "bmp", "tif", "tiff", "heic", "heif")
+    ) {
+      stop(
+        "The file extension is not recognized as an image. Please provide a valid image file."
+      )
+    }
+    metadata_path <- object
+    file <- readBin(object, "raw", n = file.size(object))
+  } else {
+    stop("Provide an image path or a response containing image bytes.")
+  }
+  if (!is.raw(file) || !length(file)) {
+    stop("The image file is empty or could not be read.")
+  }
+  if (is.null(metadata)) {
+    metadata <- readACImageMetadata(metadata_path)
+  } else if (!is.data.frame(metadata) || nrow(metadata) != 1L) {
+    stop("Provide one metadata row from readACImageMetadata().")
+  }
+
+  if (is.null(datetime) || (length(datetime) == 1L && is.na(datetime))) {
+    datetime <- metadata$datetime
+  }
+  if (is.character(datetime)) {
     datetime <- as.POSIXct(datetime, tz = "UTC")
   }
-  if (!inherits(datetime, "POSIXct")) {
+  if (
+    !inherits(datetime, "POSIXct") ||
+      length(datetime) != 1L ||
+      !is.finite(datetime)
+  ) {
     stop(
-      "Datetime must be a POSIXct object or something that can be coerced to one."
+      "Supply a valid datetime when the image lacks a capture time with a UTC offset."
     )
   }
   datetime <- lubridate::floor_date(datetime, "second")
@@ -156,6 +214,40 @@ insertACImage <- function(
         "fetch_datetime must be a POSIXct object or something that can be coerced to one."
       )
     }
+  }
+
+  explicit_coords <- length(latitude) == 1L &&
+    length(longitude) == 1L &&
+    is.finite(latitude) &&
+    is.finite(longitude) &&
+    abs(latitude) <= 90 &&
+    abs(longitude) <= 180
+  position_source <- if (explicit_coords) "manual" else NA_character_
+  if (
+    !explicit_coords && !is.na(metadata$latitude) && !is.na(metadata$longitude)
+  ) {
+    latitude <- metadata$latitude
+    longitude <- metadata$longitude
+    position_source <- "exif"
+  }
+  if (
+    (is.null(azimuth_true) || is.na(azimuth_true)) &&
+      !is.na(metadata$azimuth_true)
+  ) {
+    azimuth_true <- metadata$azimuth_true
+  }
+  if (
+    (is.null(elevation_msl) || is.na(elevation_msl)) &&
+      !is.na(metadata$elevation_msl)
+  ) {
+    elevation_msl <- metadata$elevation_msl
+  }
+  if (is.null(description) && !is.na(metadata$description)) {
+    description <- metadata$description
+  }
+  if (is.null(tags) && !is.na(metadata$keywords)) {
+    keywords <- trimws(strsplit(metadata$keywords, ";", fixed = TRUE)[[1]])
+    tags <- unique(keywords[nzchar(keywords)])
   }
 
   series_id <- FALSE
@@ -180,9 +272,9 @@ insertACImage <- function(
       location <- series$location_id[[1]]
       latitude <- series$latitude[[1]]
       longitude <- series$longitude[[1]]
-      elevation_msl <- series$conversion_m[[1]]
-      if (is.na(elevation_msl)) {
-        elevation_msl <- NULL
+      position_source <- "location"
+      if (is.null(elevation_msl)) {
+        elevation_msl <- series$conversion_m[[1]]
       }
       if (is.na(location)) {
         stop(
@@ -195,9 +287,9 @@ insertACImage <- function(
     # No image_series_id, so we need to make sure a location is associated OR that a lat/long is provided
 
     if (is.null(location)) {
-      if (is.null(latitude) | is.null(longitude)) {
+      if (is.na(position_source)) {
         stop(
-          "You didn't specify an img_series_id. Parameter 'location' was set to NULL, but you didn't specify a latitude and/or longitude. Refer to the help file to fix the problem."
+          "Supply a linked location or a valid coordinate pair when the image has no usable GPS coordinates."
         )
       }
     } else {
@@ -216,29 +308,18 @@ insertACImage <- function(
       )
       if (!nrow(location_id)) {
         stop("The location_id you specified does not exist.")
-      } else {
+      }
+      # A one-off photo can be taken away from the site it documents. Keep a
+      # complete camera coordinate pair and use the site when it is missing.
+      if (is.na(position_source)) {
         latitude <- location_id$latitude[[1]]
         longitude <- location_id$longitude[[1]]
-        if (is.null(elevation_msl)) {
-          elevation_msl <- location_id$conversion_m[[1]]
-        }
+        position_source <- "location"
+      }
+      if (is.null(elevation_msl)) {
+        elevation_msl <- location_id$conversion_m[[1]]
       }
     }
-  }
-
-  # get the extension, and also the file itself as RAW #####
-  if (inherits(object, "response")) {
-    extension <- tolower(tools::file_ext(object$url))
-    file <- object$content
-  } else if (inherits(object, "character")) {
-    extension <- tolower(tools::file_ext(object))
-    # Make sure the extension is some sort of image
-    if (!extension %in% c("jpg", "jpeg", "png", "gif", "bmp", "tiff")) {
-      stop(
-        "The file extension is not recognized as an image. Please provide a valid image file."
-      )
-    }
-    file <- readBin(object, "raw", n = file.size(object))
   }
 
   file_hex <- paste0(file, collapse = "")
@@ -264,6 +345,14 @@ insertACImage <- function(
   azimuth_db <- if (is.null(azimuth_true)) NA_real_ else azimuth_true
   elevation_agl_db <- if (is.null(elevation_agl)) NA_real_ else elevation_agl
   elevation_msl_db <- if (is.null(elevation_msl)) NA_real_ else elevation_msl
+  metadata_params <- list(
+    metadata$gps_horizontal_accuracy_m,
+    position_source,
+    metadata$camera_make,
+    metadata$camera_model,
+    metadata$azimuth_magnetic,
+    metadata$gps_ellipsoidal_height_m
+  )
 
   activeTrans <- FALSE
   tryCatch(
@@ -282,7 +371,7 @@ insertACImage <- function(
         )$image_id
       }
 
-      if (length(existing_id)) {
+      saved <- if (length(existing_id)) {
         warning(
           "There is already an image in the database for this img_series_id and datetime ",
           datetime,
@@ -306,22 +395,31 @@ insertACImage <- function(
                            ) END,
                azimuth_true = COALESCE($9, azimuth_true),
                elevation_agl_m = COALESCE($10, elevation_agl_m),
-               elevation_msl_m = COALESCE($11, elevation_msl_m)
-           WHERE image_id = $12
+               elevation_msl_m = COALESCE($11, elevation_msl_m),
+               gps_horizontal_accuracy_m = $12,
+               position_source = COALESCE(position_source, $13),
+               camera_make = $14,
+               camera_model = $15,
+               azimuth_magnetic = $16,
+               gps_ellipsoidal_height_m = $17
+           WHERE image_id = $18
            RETURNING image_id",
-          params = list(
-            fetch_datetime_db,
-            description_db,
-            owner_db,
-            contributor_db,
-            share_with_json,
-            extension,
-            file_hex,
-            tags_json,
-            azimuth_db,
-            elevation_agl_db,
-            elevation_msl_db,
-            existing_id[[1]]
+          params = c(
+            list(
+              fetch_datetime_db,
+              description_db,
+              owner_db,
+              contributor_db,
+              share_with_json,
+              extension,
+              file_hex,
+              tags_json,
+              azimuth_db,
+              elevation_agl_db,
+              elevation_msl_db
+            ),
+            metadata_params,
+            list(existing_id[[1]])
           )
         )
       } else {
@@ -329,9 +427,10 @@ insertACImage <- function(
           con,
           "INSERT INTO files.images (
              img_series_id, datetime, fetch_datetime, description, share_with,
-             location_id, latitude, longitude, format, file, image_type,
+             location_id, latitude, longitude, format, file, image_type_id,
              owner, contributor, tags, azimuth_true, elevation_agl_m,
-             elevation_msl_m
+             elevation_msl_m, gps_horizontal_accuracy_m, position_source,
+             camera_make, camera_model, azimuth_magnetic, gps_ellipsoidal_height_m
            )
            VALUES (
              $1, $2, $3, $4,
@@ -341,7 +440,7 @@ insertACImage <- function(
                   ELSE ARRAY(
                     SELECT jsonb_array_elements_text($14::jsonb)
                   ) END,
-             $15, $16, $17
+             $15, $16, $17, $18, $19, $20, $21, $22, $23
            )
            ON CONFLICT (file_hash) DO UPDATE SET
              img_series_id = COALESCE(EXCLUDED.img_series_id, files.images.img_series_id),
@@ -353,34 +452,47 @@ insertACImage <- function(
              latitude = EXCLUDED.latitude,
              longitude = EXCLUDED.longitude,
              format = EXCLUDED.format,
-             image_type = EXCLUDED.image_type,
+             image_type_id = EXCLUDED.image_type_id,
              owner = COALESCE(EXCLUDED.owner, files.images.owner),
              contributor = COALESCE(EXCLUDED.contributor, files.images.contributor),
              tags = COALESCE(EXCLUDED.tags, files.images.tags),
              azimuth_true = COALESCE(EXCLUDED.azimuth_true, files.images.azimuth_true),
              elevation_agl_m = COALESCE(EXCLUDED.elevation_agl_m, files.images.elevation_agl_m),
-             elevation_msl_m = COALESCE(EXCLUDED.elevation_msl_m, files.images.elevation_msl_m)
+             elevation_msl_m = COALESCE(EXCLUDED.elevation_msl_m, files.images.elevation_msl_m),
+             gps_horizontal_accuracy_m = COALESCE(EXCLUDED.gps_horizontal_accuracy_m, files.images.gps_horizontal_accuracy_m),
+             position_source = EXCLUDED.position_source,
+             camera_make = COALESCE(EXCLUDED.camera_make, files.images.camera_make),
+             camera_model = COALESCE(EXCLUDED.camera_model, files.images.camera_model),
+             azimuth_magnetic = COALESCE(EXCLUDED.azimuth_magnetic, files.images.azimuth_magnetic),
+             gps_ellipsoidal_height_m = COALESCE(EXCLUDED.gps_ellipsoidal_height_m, files.images.gps_ellipsoidal_height_m)
            RETURNING image_id",
-          params = list(
-            series_db,
-            datetime,
-            fetch_datetime_db,
-            description_db,
-            share_with_json,
-            location_db,
-            latitude,
-            longitude,
-            extension,
-            file_hex,
-            image_type,
-            owner_db,
-            contributor_db,
-            tags_json,
-            azimuth_db,
-            elevation_agl_db,
-            elevation_msl_db
+          params = c(
+            list(
+              series_db,
+              datetime,
+              fetch_datetime_db,
+              description_db,
+              share_with_json,
+              location_db,
+              latitude,
+              longitude,
+              extension,
+              file_hex,
+              image_type,
+              owner_db,
+              contributor_db,
+              tags_json,
+              azimuth_db,
+              elevation_agl_db,
+              elevation_msl_db
+            ),
+            metadata_params
           )
         )
+      }
+
+      if (nrow(saved) != 1L) {
+        stop("Could not obtain the saved image ID.")
       }
 
       if (series_id) {
@@ -398,7 +510,7 @@ insertACImage <- function(
       if (activeTrans) {
         DBI::dbExecute(con, "COMMIT;")
       }
-      TRUE
+      if (isTRUE(return_id)) saved$image_id[[1]] else TRUE
     },
     error = function(e) {
       if (activeTrans) {

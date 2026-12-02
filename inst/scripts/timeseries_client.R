@@ -93,7 +93,7 @@ timeseriesClient <- methods::setRefClass(
       source <- createIntegerVector(sourceVersion)
       # Take the difference of the common parts
       minlength <- min(length(target), length(source))
-      diff <- head(target, minlength) - head(source, minlength)
+      diff <- utils::head(target, minlength) - utils::head(source, minlength)
       if (all(diff == 0)) {
         # All the common parts are identical
         length(source) < length(target)
