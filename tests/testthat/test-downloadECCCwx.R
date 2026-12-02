@@ -1,5 +1,5 @@
 skip_if_offline()
-# Skip on cran and ci because the weathercan::weather_dl function used requires having an installed stations list, and currently that can't be checked for non-interactively.
+# Live ECCC API integration tests are skipped on CRAN and CI.
 skip_on_cran()
 skip_on_ci()
 
@@ -32,8 +32,6 @@ test_that("downloadECCCwx fetches hourly data", {
 })
 
 test_that("downloadECCCwx reuses a cached superset date range", {
-  skip_if_not_installed("weathercan")
-
   cache_dir <- file.path(
     tempdir(),
     paste0("downloadECCCwx-test-", as.integer(stats::runif(1, 1, 1e6)))
@@ -63,10 +61,10 @@ test_that("downloadECCCwx reuses a cached superset date range", {
     .env = asNamespace("AquaCache")
   )
   testthat::local_mocked_bindings(
-    weather_dl = function(...) {
+    downloadECCCObservations = function(...) {
       stop("downloadECCCwx should have used the cached superset file.")
     },
-    .package = "weathercan"
+    .env = asNamespace("AquaCache")
   )
   testthat::local_mocked_bindings(
     dbGetQuery = function(con, statement, ...) {
@@ -103,6 +101,28 @@ test_that("downloadECCCwx reuses a cached superset date range", {
   expect_equal(res$grade, rep(2L, 3L))
   expect_equal(res$approval, rep(3L, 3L))
   expect_equal(res$qualifier, rep(4L, 3L))
+})
+
+test_that("downloadECCCwx maps direct GeoMet fields to existing parameter names", {
+  raw <- data.frame(
+    utc_date = "2024-01-01T07:00:00",
+    temp = -22.5,
+    wind_direction = 13,
+    wind_speed = 4,
+    station_pressure = 95.5,
+    snow_on_ground = 12
+  )
+
+  mapped <- AquaCache:::dlECCCwx_compat_names(raw, "hour")
+
+  expect_named(
+    mapped,
+    c("time", "temp", "wind_dir", "wind_spd", "stn_press", "snow_grnd")
+  )
+  expect_s3_class(mapped$time, "POSIXct")
+  expect_equal(attr(mapped$time, "tzone"), "UTC")
+  expect_equal(mapped$wind_dir, 13)
+  expect_equal(mapped$snow_grnd, 12)
 })
 
 test_that("downloadECCCwx handles daily data", {
