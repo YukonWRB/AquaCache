@@ -14,17 +14,15 @@ downloadECCCwx(
 )
 }
 \arguments{
-\item{location}{An ECCC Station ID (not to be mistaken for other IDs such as the Nav Canada ID, the WMO ID, or the Climate ID). See \code{\link[weathercan:stations]{weathercan::stations()}} for help finding the right ID.}
+\item{location}{An ECCC numeric Station ID (\code{STN_ID}) or seven-character Climate ID (\code{CLIMATE_IDENTIFIER}). Station metadata is available from the ECCC \code{climate-stations} GeoMet collection.}
 
-\item{parameter}{The desired column returned by
-\code{\link[weathercan:weather_dl]{weathercan::weather_dl()}}. Usually supplied through the selected source
-assignment's \code{source_fx_args}; it varies with \code{interval}.}
+\item{parameter}{The desired observation column. Existing weathercan-style names such as \code{"temp"}, \code{"wind_spd"}, \code{"wind_dir"}, \code{"mean_temp"}, and \code{"total_precip"} remain supported for compatibility.}
 
 \item{start_datetime}{Specify as class Date, POSIXct OR as character string which can be interpreted as POSIXct. If character, UTC offset of 0 will be assigned, otherwise conversion to UTC 0 will be performed on POSIXct class input. If date, time will default to 00:00 to capture whole day.}
 
 \item{end_datetime}{Specify as class Date, POSIXct OR as character string which can be interpreted as POSIXct. If character, UTC offset of 0 will be assigned, otherwise conversion to UTC 0 will be performed on POSIXct class input. If Date, time will default to 23:59:59 to capture whole day.}
 
-\item{interval}{The interval to pass to \code{\link[weathercan:weather_dl]{weathercan::weather_dl()}}, one of "hour", "day", "month".}
+\item{interval}{One of \code{"hour"}, \code{"day"}, or \code{"month"}.}
 
 \item{con}{A connection to the aquacache database, necessary to allow for the mapping of Aquarius approvals, grades, and qualifiers to the database. If left NULL connection will be made and closed automatically.}
 }
@@ -32,5 +30,8 @@ assignment's \code{source_fx_args}; it varies with \code{interval}.}
 A data.frame of hydrometric data, with datetimes in UTC-0.
 }
 \description{
-A function used to fetch weather data from ECCC, using the weathercan package for speed and simplicity. Since ECCC weather data comes in as a tibble with ~36 rows (all parameters)and there is no way to tailor the request to a single parameter, this function will save the output of the first download as an .rdata file to the session temporary folder. Subsequent runs of the function will search the temporary folder for a suitable file and attempt to use it, downloading again only if no suitable file is found. Cached files covering a broader date range can also be reused for narrower requests. Temporary folder contents are deleted when the R session is closed.
+Fetches historical climate observations directly from ECCC's GeoMet OGC API.
+The complete station response is cached in the session temporary directory,
+so multiple timeseries for the same station and interval share one download.
+Cached files covering a broader date range are reused for narrower requests.
 }

@@ -18,6 +18,10 @@
 downloadHRDPA <- function(parameter, start_datetime, clip = NULL) {
   clip_spec <- raster_clip_normalize(clip)
 
+  # Let terra/GDAL verify the Datamart's certificate (see use_eccc_ca())
+  restore_ca <- use_eccc_ca()
+  on.exit(restore_ca(), add = TRUE)
+
   if (!inherits(start_datetime, "POSIXct")) {
     start_datetime <- as.POSIXct(start_datetime, tz = "UTC")
   } else {

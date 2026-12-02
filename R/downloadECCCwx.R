@@ -2,15 +2,20 @@
 #'
 #'@description
 #'
-#' A function used to fetch weather data from ECCC, using the weathercan package for speed and simplicity. Since ECCC weather data comes in as a tibble with ~36 rows (all parameters)and there is no way to tailor the request to a single parameter, this function will save the output of the first download as an .rdata file to the session temporary folder. Subsequent runs of the function will search the temporary folder for a suitable file and attempt to use it, downloading again only if no suitable file is found. Cached files covering a broader date range can also be reused for narrower requests. Temporary folder contents are deleted when the R session is closed.
+#' Fetches historical climate observations directly from ECCC's GeoMet OGC API.
+#' The complete station response is cached in the session temporary directory,
+#' so multiple timeseries for the same station and interval share one download.
+#' Cached files covering a broader date range are reused for narrower requests.
 #'
-#' @param location An ECCC Station ID (not to be mistaken for other IDs such as the Nav Canada ID, the WMO ID, or the Climate ID). See [weathercan::stations()] for help finding the right ID.
-#' @param parameter The desired column returned by
-#'   [weathercan::weather_dl()]. Usually supplied through the selected source
-#'   assignment's `source_fx_args`; it varies with `interval`.
+#' @param location An ECCC numeric Station ID (`STN_ID`) or seven-character
+#'   Climate ID (`CLIMATE_IDENTIFIER`). Station metadata is available from the
+#'   ECCC `climate-stations` GeoMet collection.
+#' @param parameter The desired observation column. Existing weathercan-style
+#'   names such as `"temp"`, `"wind_spd"`, `"wind_dir"`, `"mean_temp"`, and
+#'   `"total_precip"` remain supported for compatibility.
 #' @param start_datetime Specify as class Date, POSIXct OR as character string which can be interpreted as POSIXct. If character, UTC offset of 0 will be assigned, otherwise conversion to UTC 0 will be performed on POSIXct class input. If date, time will default to 00:00 to capture whole day.
 #' @param end_datetime Specify as class Date, POSIXct OR as character string which can be interpreted as POSIXct. If character, UTC offset of 0 will be assigned, otherwise conversion to UTC 0 will be performed on POSIXct class input. If Date, time will default to 23:59:59 to capture whole day.
-#' @param interval The interval to pass to [weathercan::weather_dl()], one of "hour", "day", "month".
+#' @param interval One of `"hour"`, `"day"`, or `"month"`.
 #' @param con A connection to the aquacache database, necessary to allow for the mapping of Aquarius approvals, grades, and qualifiers to the database. If left NULL connection will be made and closed automatically.
 #'
 #' @return A data.frame of hydrometric data, with datetimes in UTC-0.
@@ -92,14 +97,16 @@ downloadECCCwx <- function(
 
   # If there is no file that matches necessary use, download
   if (is.null(dl)) {
-    # weather_dl deals annoyingly with timezones, so we're fetching a bit more data than we need and filtering later
-    dl <- suppressMessages(weathercan::weather_dl(
-      location,
-      start = start_datetime - 24 * 60 * 60,
-      end = lubridate::ceiling_date(end_datetime, unit = "hour"),
+    # Fetch one extra day because daily products are timestamped at the end of
+    # their observation period and hourly station records use local-day fields.
+    dl <- downloadECCCObservations(
+      stations = location,
+      start = as.Date(start_datetime, tz = "UTC") - 1L,
+      end = as.Date(end_datetime, tz = "UTC") + 1L,
       interval = interval,
-      time_disp = "UTC"
-    ))
+      quiet = TRUE
+    )
+    dl <- dlECCCwx_compat_names(dl, interval)
     # Save the file to the tempdir, from which it will be deleted once the R session ends
     dir.create(dlECCCwx_cache_dir(), showWarnings = FALSE)
     save(
@@ -307,4 +314,62 @@ dlECCCwx_load_cache <- function(cache_file) {
   }
 
   get("dl", envir = cache_env, inherits = FALSE)
+}
+
+#' downloadECCCwx helper
+#' @keywords internal
+#' @noRd
+dlECCCwx_compat_names <- function(data, interval) {
+  if (!nrow(data)) return(data)
+
+  aliases <- c(
+    utc_date = "time",
+    local_date = "date",
+    dew_point_temp = "dew_point",
+    dew_point_temp_flag = "dew_point_flag",
+    relative_humidity = "rel_hum",
+    relative_humidity_flag = "rel_hum_flag",
+    station_pressure = "stn_press",
+    station_pressure_flag = "stn_press_flag",
+    wind_direction = "wind_dir",
+    wind_direction_flag = "wind_dir_flag",
+    wind_speed = "wind_spd",
+    wind_speed_flag = "wind_spd_flag",
+    precip_amount = "precip_amt",
+    precip_amount_flag = "precip_amt_flag",
+    weather_eng_desc = "weather",
+    windchill = "wind_chill",
+    windchill_flag = "wind_chill_flag",
+    humidex = "hmdx",
+    humidex_flag = "hmdx_flag",
+    max_temperature = "max_temp",
+    max_temperature_flag = "max_temp_flag",
+    min_temperature = "min_temp",
+    min_temperature_flag = "min_temp_flag",
+    mean_temperature = "mean_temp",
+    mean_temperature_flag = "mean_temp_flag",
+    heating_degree_days = "heat_deg_days",
+    heating_degree_days_flag = "heat_deg_days_flag",
+    cooling_degree_days = "cool_deg_days",
+    cooling_degree_days_flag = "cool_deg_days_flag",
+    total_precipitation = "total_precip",
+    total_precipitation_flag = "total_precip_flag",
+    snow_on_ground = "snow_grnd",
+    snow_on_ground_flag = "snow_grnd_flag",
+    direction_max_gust = "dir_max_gust",
+    direction_max_gust_flag = "dir_max_gust_flag",
+    speed_max_gust = "spd_max_gust",
+    speed_max_gust_flag = "spd_max_gust_flag",
+    total_snowfall = "total_snow",
+    snow_on_ground_last_day = "snow_grnd"
+  )
+  present <- intersect(names(aliases), names(data))
+  names(data)[match(present, names(data))] <- unname(aliases[present])
+
+  if (identical(interval, "hour") && "time" %in% names(data)) {
+    data$time <- eccc_as_utc(data$time)
+  } else if ("date" %in% names(data)) {
+    data$date <- as.Date(substr(as.character(data$date), 1L, 10L))
+  }
+  data
 }
