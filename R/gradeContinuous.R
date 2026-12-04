@@ -391,7 +391,7 @@ qc_covered <- function(datetime, ranges) {
   held <- rep(FALSE, length(datetime))
   for (i in seq_len(nrow(ranges))) {
     held <- held |
-      (datetime >= ranges$start_dt[i] & datetime <= ranges$end_dt[i])
+      annotation_covers(datetime, ranges$start_dt[i], ranges$end_dt[i])
   }
   held
 }
@@ -856,14 +856,17 @@ gradeContinuous <- function(
       WHERE a.timeseries_id = $1
         AND a.start_datetime <= $3 AND a.end_datetime >= $2
       ORDER BY a.start_datetime",
-    params = list(tsid, min(w$datetime), max(w$datetime))
+    params = list(tsid, annotation_db_timestamp(min(w$datetime)), annotation_db_timestamp(max(w$datetime)))
   )
   approval_code <- rep("UNS", nrow(w))
   approval_protected <- rep(FALSE, nrow(w))
   if (nrow(approval_rows)) {
     for (i in seq_len(nrow(approval_rows))) {
-      covered <- w$datetime >= approval_rows$start_dt[i] &
-        w$datetime <= approval_rows$end_dt[i]
+      covered <- annotation_covers(
+        w$datetime,
+        approval_rows$start_dt[i],
+        approval_rows$end_dt[i]
+      )
       approval_code[covered] <- approval_rows$approval_type_code[i]
       approval_protected[covered] <-
         approval_rows$no_source_update[i] %in% TRUE
@@ -893,8 +896,8 @@ gradeContinuous <- function(
       params = list(
         tsid,
         qc_pg_int_array(managed_ids),
-        min(w$datetime),
-        max(w$datetime)
+        annotation_db_timestamp(min(w$datetime)),
+        annotation_db_timestamp(max(w$datetime))
       )
     )
     covered_by_other <- qc_covered(w$datetime, other_qualifiers)
@@ -921,8 +924,8 @@ gradeContinuous <- function(
     params = list(
       tsid,
       qc_pg_text_array(managed),
-      min(w$datetime),
-      max(w$datetime)
+      annotation_db_timestamp(min(w$datetime)),
+      annotation_db_timestamp(max(w$datetime))
     )
   )
   held <- qc_covered(w$datetime, prot) |
@@ -1122,14 +1125,17 @@ qc_add_grade <- function(con, timeseries_id, data) {
       WHERE a.timeseries_id = $1
         AND a.start_datetime <= $3 AND a.end_datetime >= $2
       ORDER BY a.start_datetime",
-    params = list(tsid, min(data$datetime), max(data$datetime))
+    params = list(tsid, annotation_db_timestamp(min(data$datetime)), annotation_db_timestamp(max(data$datetime)))
   )
   approval_code <- rep("UNS", nrow(data))
   approval_protected <- rep(FALSE, nrow(data))
   if (nrow(approval_rows)) {
     for (i in seq_len(nrow(approval_rows))) {
-      covered <- data$datetime >= approval_rows$start_dt[i] &
-        data$datetime <= approval_rows$end_dt[i]
+      covered <- annotation_covers(
+        data$datetime,
+        approval_rows$start_dt[i],
+        approval_rows$end_dt[i]
+      )
       approval_code[covered] <- approval_rows$approval_type_code[i]
       approval_protected[covered] <-
         approval_rows$no_source_update[i] %in% TRUE
@@ -1148,14 +1154,17 @@ qc_add_grade <- function(con, timeseries_id, data) {
       WHERE g.timeseries_id = $1
         AND g.start_datetime <= $3 AND g.end_datetime >= $2
       ORDER BY g.start_datetime",
-    params = list(tsid, min(data$datetime), max(data$datetime))
+    params = list(tsid, annotation_db_timestamp(min(data$datetime)), annotation_db_timestamp(max(data$datetime)))
   )
   current_code <- rep("UNS", nrow(data))
   protected <- rep(FALSE, nrow(data))
   if (nrow(current)) {
     for (i in seq_len(nrow(current))) {
-      covered <- data$datetime >= current$start_dt[i] &
-        data$datetime <= current$end_dt[i]
+      covered <- annotation_covers(
+        data$datetime,
+        current$start_dt[i],
+        current$end_dt[i]
+      )
       current_code[covered] <- current$grade_type_code[i]
       protected[covered] <- current$no_source_update[i] %in% TRUE
     }
@@ -1217,12 +1226,12 @@ qc_write_ranges <- function(con, tsid, ranges, managed) {
   prev_dt <- DBI::dbGetQuery(
     con,
     "SELECT max(datetime) AS d FROM continuous.measurements_continuous WHERE timeseries_id = $1 AND datetime < $2",
-    params = list(tsid, ws)
+    params = list(tsid, annotation_db_timestamp(ws))
   )$d
   next_dt <- DBI::dbGetQuery(
     con,
     "SELECT min(datetime) AS d FROM continuous.measurements_continuous WHERE timeseries_id = $1 AND datetime > $2",
-    params = list(tsid, we)
+    params = list(tsid, annotation_db_timestamp(we))
   )$d
   lo <- if (is.na(prev_dt)) ws else prev_dt
   hi <- if (is.na(next_dt)) we else next_dt
@@ -1232,7 +1241,7 @@ qc_write_ranges <- function(con, tsid, ranges, managed) {
   existing <- DBI::dbGetQuery(
     con,
     "SELECT qualifier_id, qualifier_type_id, start_datetime AS start_dt, end_datetime AS end_dt, no_source_update FROM continuous.qualifiers WHERE timeseries_id = $1 AND qualifier_type_id = ANY($2::int[]) AND start_datetime <= $4 AND end_datetime >= $3",
-    params = list(tsid, qc_pg_int_array(managed_ids), lo, hi)
+    params = list(tsid, qc_pg_int_array(managed_ids), annotation_db_timestamp(lo), annotation_db_timestamp(hi))
   )
   prot <- existing[existing$no_source_update %in% TRUE, ]
   edit <- existing[!existing$no_source_update %in% TRUE, ]
@@ -1286,8 +1295,8 @@ qc_write_ranges <- function(con, tsid, ranges, managed) {
         "SELECT m.datetime FROM continuous.measurements_continuous m WHERE m.timeseries_id = $1 AND m.datetime >= $2 AND m.datetime < $3 AND NOT EXISTS (SELECT 1 FROM continuous.qualifiers q WHERE q.timeseries_id = $1 AND q.qualifier_type_id = ANY($4::int[]) AND q.start_datetime > $2 AND m.datetime BETWEEN q.start_datetime AND q.end_datetime) ORDER BY m.datetime DESC LIMIT 1",
         params = list(
           tsid,
-          e$start_dt,
-          ws,
+          annotation_db_timestamp(e$start_dt),
+          annotation_db_timestamp(ws),
           qc_pg_int_array(setdiff(managed_ids, e$qualifier_type_id))
         )
       )$datetime
@@ -1356,7 +1365,11 @@ qc_write_ranges <- function(con, tsid, ranges, managed) {
         DBI::dbExecute(
           con,
           "UPDATE continuous.qualifiers SET start_datetime = $2, end_datetime = $3 WHERE qualifier_id = $1",
-          params = list(upd$qualifier_id[r], upd$start_dt[r], upd$end_dt[r])
+          params = list(
+            upd$qualifier_id[r],
+            annotation_db_timestamp(upd$start_dt[r]),
+            annotation_db_timestamp(upd$end_dt[r])
+          )
         )
       }
       if (nrow(ins)) {
@@ -1366,8 +1379,8 @@ qc_write_ranges <- function(con, tsid, ranges, managed) {
           data.frame(
             timeseries_id = tsid,
             qualifier_type_id = ins$qualifier_type_id,
-            start_datetime = ins$start_dt,
-            end_datetime = ins$end_dt,
+            start_datetime = annotation_db_timestamp(ins$start_dt),
+            end_datetime = annotation_db_timestamp(ins$end_dt),
             no_source_update = FALSE
           )
         )

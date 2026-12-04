@@ -10,6 +10,53 @@ insert_test_org <- function(con, prefix) {
   list(id = inserted$organization_id[1], name = org_name)
 }
 
+test_that("splitting a closed annotation gives a point its own instant", {
+  point <- as.POSIXct("2025-01-01 10:15:00", tz = "UTC")
+  existing <- data.frame(
+    grade_id = 1L, timeseries_id = 1L, grade = 10L,
+    start_dt = point - 60, end_dt = point + 60
+  )
+  replacement <- data.frame(
+    grade_id = NA_integer_, timeseries_id = 1L, grade = 20L,
+    start_dt = point, end_dt = point
+  )
+  result <- collapse_segments_with_split(
+    existing, replacement, "grade", "grade_id", 1L
+  )
+  result <- result[result$timeseries_id == 1L, ]
+  expect_equal(result$grade, c(10L, 20L, 10L))
+  expect_identical(
+    annotation_timestamp_utc(result$end_dt),
+    c("2025-01-01 10:14:59.999999", "2025-01-01 10:15:00", "2025-01-01 10:16:00")
+  )
+  expect_identical(
+    annotation_timestamp_utc(result$start_dt[3]),
+    "2025-01-01 10:15:00.000001"
+  )
+  expect_identical(annotation_covers(point, result$start_dt, result$end_dt),
+    c(FALSE, TRUE, FALSE)
+  )
+  expect_false(segments_identical(
+    existing, transform(existing, end_dt = annotation_shift(end_dt, -1L)),
+    "grade_id", "grade"
+  ))
+})
+
+test_that("a protected singleton clips both sides of an imported grade", {
+  point <- as.POSIXct("2025-01-01 10:15:00", tz = "UTC")
+  result <- clip_segments_around_protected(
+    data.frame(start_dt = point - 60, end_dt = point + 60),
+    data.frame(start_dt = point, end_dt = point)
+  )
+  expect_identical(
+    annotation_timestamp_utc(result$end_dt[1]), "2025-01-01 10:14:59.999999"
+  )
+  expect_identical(
+    annotation_timestamp_utc(result$start_dt[2]), "2025-01-01 10:15:00.000001"
+  )
+  expect_false(any(annotation_covers(point, result$start_dt, result$end_dt)))
+})
+
 test_that("identical qualifier segments merge without affecting other types", {
   segments <- data.frame(
     qualifier_id = c(NA, 30L, 40L, NA),
@@ -240,7 +287,7 @@ test_that("adjust_owner maps organization names and updates owner segments", {
     sprintf(
       paste0(
         "INSERT INTO continuous.owners (timeseries_id, organization_id, start_datetime, end_datetime) VALUES ",
-        "(%d, %d, '2099-01-01 00:00:00+00', '2099-01-04 00:00:00+00'),",
+        "(%d, %d, '2099-01-01 00:00:00+00', '2099-01-03 23:59:59.999999+00'),",
         "(%d, %d, '2099-01-04 00:00:00+00', '2099-01-10 00:00:00+00');"
       ),
       ts_id,
@@ -287,7 +334,7 @@ test_that("adjust_owner maps organization names and updates owner segments", {
   )
   expect_equal(
     owners_out$end_dt,
-    c("2099-01-03 00:00:00+00", "2099-01-10 00:00:00+00")
+    c("2099-01-02 23:59:59.999999+00", "2099-01-10 00:00:00+00")
   )
 })
 
@@ -310,7 +357,7 @@ test_that("adjust_contributor accepts date column and delete removes later segme
     sprintf(
       paste0(
         "INSERT INTO continuous.contributors (timeseries_id, organization_id, start_datetime, end_datetime) VALUES ",
-        "(%d, %d, '2099-02-01 00:00:00+00', '2099-02-03 00:00:00+00'),",
+        "(%d, %d, '2099-02-01 00:00:00+00', '2099-02-02 23:59:59.999999+00'),",
         "(%d, %d, '2099-02-03 00:00:00+00', '2099-02-10 00:00:00+00');"
       ),
       ts_id,
@@ -345,7 +392,7 @@ test_that("adjust_contributor accepts date column and delete removes later segme
   expect_equal(contributors_out$organization_id, c(org_a$id, org_b$id))
   expect_equal(
     contributors_out$start_dt,
-    c("2099-02-01 00:00:00+00", "2099-02-04 00:00:00+00")
+    c("2099-02-01 00:00:00+00", "2099-02-04 00:00:00.000001+00")
   )
   expect_equal(
     contributors_out$end_dt,
@@ -416,13 +463,13 @@ test_that("adjust_grade splits an existing contiguous period when inserting a mi
     c(
       "2099-01-01 00:00:00+00",
       "2099-02-01 00:00:00+00",
-      "2099-03-01 00:00:00+00"
+      "2099-03-01 00:00:00.000001+00"
     )
   )
   expect_equal(
     grades_out$end_dt,
     c(
-      "2099-02-01 00:00:00+00",
+      "2099-01-31 23:59:59.999999+00",
       "2099-03-01 00:00:00+00",
       "2099-04-01 00:00:00+00"
     )

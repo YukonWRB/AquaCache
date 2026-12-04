@@ -2,6 +2,44 @@
 
 # Helper functions; not exported
 
+# PostgreSQL stores timestamps to microsecond precision. Work on that grid
+# explicitly when converting closed intervals to and from split boundaries.
+annotation_shift <- function(datetime, microseconds) {
+  as.POSIXct(
+    (round(as.numeric(datetime) * 1e6) + microseconds) / 1e6,
+    origin = "1970-01-01",
+    tz = "UTC"
+  )
+}
+
+annotation_covers <- function(datetime, start_dt, end_dt) {
+  start_dt <= datetime & datetime <= end_dt
+}
+
+# Format exact query bounds without rounding a split endpoint to whole seconds.
+annotation_timestamp_utc <- function(datetime) {
+  microseconds <- round(as.numeric(datetime) * 1e6)
+  finite <- is.finite(microseconds)
+  seconds <- floor(microseconds[finite] / 1e6)
+  remainder <- microseconds[finite] - seconds * 1e6
+  value <- rep(NA_character_, length(datetime))
+  value[finite] <- paste0(
+    fmt(as.POSIXct(seconds, origin = "1970-01-01", tz = "UTC")),
+    ifelse(remainder == 0, "", sprintf(".%06d", as.integer(remainder)))
+  )
+  infinite <- is.infinite(microseconds)
+  value[infinite] <- ifelse(microseconds[infinite] > 0, "infinity", "-infinity")
+  value
+}
+
+# Bind text with an explicit offset to retain PostgreSQL microseconds.
+annotation_db_timestamp <- function(datetime) {
+  value <- annotation_timestamp_utc(datetime)
+  finite <- is.finite(as.numeric(datetime))
+  value[finite] <- paste0(value[finite], "+00")
+  value
+}
+
 #' @title Collapse segments with split
 #' @description
 #'  Collapse existing segments with new segments, splitting at boundaries and optionally bridging the latest existing segment to the next new segment if they have the same value.
@@ -12,6 +50,8 @@
 #' @param timeseries_id The timeseries_id to assign to the final segments.
 #' @param bridge_latest_extension Logical. If TRUE, if the latest existing segment ends before the earliest new segment starts and they have the same value, treat the existing segment as continuing through the start of the new segment instead of creating a brand-new trailing segment.
 #' @param protection_col Optional logical column that distinguishes source-protected and source-managed segments. Segments are only collapsed when both their value and protection state match.
+#' @param closed_ends Whether stored end timestamps are included. Data sharing
+#'   agreements use an exclusive end.
 #' @return A data.frame of segments with columns for id, timeseries_id, value, start_dt, and end_dt, where consecutive segments with the same value have been collapsed and the new segments have been integrated with the existing segments.
 #' @noRd
 #' @keywords internal
@@ -23,10 +63,18 @@ collapse_segments_with_split <- function(
   id_col,
   timeseries_id,
   bridge_latest_extension = FALSE,
-  protection_col = NULL
+  protection_col = NULL,
+  closed_ends = TRUE
 ) {
   if (nrow(new_segments) == 0) {
     return(exist)
+  }
+
+  # Split using half-open spans internally, including spans one tick wide
+  # for singleton observations. Store the last covered instant on return.
+  if (closed_ends) {
+    exist$end_dt <- annotation_shift(exist$end_dt, 1L)
+    new_segments$end_dt <- annotation_shift(new_segments$end_dt, 1L)
   }
 
   exist <- exist[order(exist$start_dt, exist$end_dt), , drop = FALSE]
@@ -232,6 +280,9 @@ collapse_segments_with_split <- function(
     final <- rbind(final, remove_rows)
   }
 
+  if (closed_ends) {
+    final$end_dt <- annotation_shift(final$end_dt, -1L)
+  }
   final
 }
 
@@ -320,7 +371,7 @@ reconcile_qualifier_placeholders <- function(
       WHERE q.timeseries_id = $1
         AND q.start_datetime <= $3 AND q.end_datetime >= $2
       ORDER BY q.start_datetime, q.qualifier_id",
-    params = list(timeseries_id, min_dt, max_dt)
+    params = list(timeseries_id, annotation_db_timestamp(min_dt), annotation_db_timestamp(max_dt))
   )
   current_special <- current[
     current$qualifier_type_id %in% special_type_ids,
@@ -356,16 +407,22 @@ reconcile_qualifier_placeholders <- function(
   # more specific value over them.
   for (i in which(!drop)) {
     overlaps_specific <- if (data$qualifier[i] %in% special_type_ids) {
-      current_specific$start_dt <= data$datetime[i] &
-        current_specific$end_dt >= data$datetime[i]
+      annotation_covers(
+        data$datetime[i],
+        current_specific$start_dt,
+        current_specific$end_dt
+      )
     } else {
       rep(FALSE, nrow(current_specific))
     }
     overlaps_protected_placeholder <- if (source_update) {
       current_special$qualifier_type_id != data$qualifier[i] &
         current_special$no_source_update %in% TRUE &
-        current_special$start_dt <= data$datetime[i] &
-        current_special$end_dt >= data$datetime[i]
+        annotation_covers(
+          data$datetime[i],
+          current_special$start_dt,
+          current_special$end_dt
+        )
     } else {
       rep(FALSE, nrow(current_special))
     }
@@ -422,16 +479,16 @@ reconcile_qualifier_placeholders <- function(
   for (i in seq_len(nrow(incoming))) {
     if (incoming$qualifier_type_id[i] %in% special_type_ids) {
       segment_conflict[i] <- any(
-        current_specific$start_dt < incoming$end_dt[i] &
-          current_specific$end_dt > incoming$start_dt[i]
+        current_specific$start_dt <= incoming$end_dt[i] &
+          current_specific$end_dt >= incoming$start_dt[i]
       )
     }
     if (source_update && !segment_conflict[i]) {
       segment_conflict[i] <- any(
         current_special$qualifier_type_id != incoming$qualifier_type_id[i] &
           current_special$no_source_update %in% TRUE &
-          current_special$start_dt < incoming$end_dt[i] &
-          current_special$end_dt > incoming$start_dt[i]
+          current_special$start_dt <= incoming$end_dt[i] &
+          current_special$end_dt >= incoming$start_dt[i]
       )
     }
   }
@@ -465,8 +522,8 @@ reconcile_qualifier_placeholders <- function(
     old <- current_special[i, , drop = FALSE]
     cuts <- incoming[
       incoming$qualifier_type_id != old$qualifier_type_id &
-        incoming$start_dt < old$end_dt &
-        incoming$end_dt > old$start_dt,
+        incoming$start_dt <= old$end_dt &
+        incoming$end_dt >= old$start_dt,
       ,
       drop = FALSE
     ]
@@ -486,39 +543,16 @@ reconcile_qualifier_placeholders <- function(
       next
     }
 
-    cuts <- cuts[order(cuts$start_dt, cuts$end_dt), , drop = FALSE]
-    cursor <- as.numeric(old$start_dt)
-    old_end <- as.numeric(old$end_dt)
-    kept <- list()
-    for (j in seq_len(nrow(cuts))) {
-      cut_start <- max(cursor, as.numeric(cuts$start_dt[j]))
-      cut_end <- min(old_end, as.numeric(cuts$end_dt[j]))
-      if (cut_start > cursor) {
-        kept[[length(kept) + 1L]] <- c(cursor, cut_start)
-      }
-      cursor <- max(cursor, cut_end)
-      if (cursor >= old_end) {
-        break
-      }
-    }
-    if (cursor < old_end) {
-      kept[[length(kept) + 1L]] <- c(cursor, old_end)
-    }
-    if (length(kept)) {
-      for (j in seq_along(kept)) {
-        replacements[[length(replacements) + 1L]] <- data.frame(
-          qualifier_id = if (j == 1L) old$qualifier_id else NA_integer_,
-          timeseries_id = old$timeseries_id,
-          qualifier_type_id = old$qualifier_type_id,
-          start_dt = as.POSIXct(
-            kept[[j]][1L],
-            origin = "1970-01-01",
-            tz = "UTC"
-          ),
-          end_dt = as.POSIXct(kept[[j]][2L], origin = "1970-01-01", tz = "UTC"),
-          no_source_update = old$no_source_update
-        )
-      }
+    kept <- qc_subtract_qualifier_ranges(old$start_dt, old$end_dt, cuts)
+    for (j in seq_len(nrow(kept))) {
+      replacements[[length(replacements) + 1L]] <- data.frame(
+        qualifier_id = if (j == 1L) old$qualifier_id else NA_integer_,
+        timeseries_id = old$timeseries_id,
+        qualifier_type_id = old$qualifier_type_id,
+        start_dt = kept$start_dt[j],
+        end_dt = kept$end_dt[j],
+        no_source_update = old$no_source_update
+      )
     }
   }
   proposed_special <- if (length(replacements)) {
@@ -542,8 +576,8 @@ reconcile_qualifier_placeholders <- function(
 
 #' @title Clip source-managed segments around protected intervals
 #' @description Subtract immutable source-protected intervals from proposed
-#' source-managed segments. Intervals use the database's half-open `[)`
-#' semantics.
+#' source-managed segments. Both endpoints are included, including when a
+#' protected segment is a single observation.
 #' @param segments Proposed segments.
 #' @param protected Existing protected segments.
 #' @return Proposed segments that do not overlap protected intervals.
@@ -554,6 +588,8 @@ clip_segments_around_protected <- function(segments, protected) {
     return(segments)
   }
 
+  segments$end_dt <- annotation_shift(segments$end_dt, 1L)
+  protected$end_dt <- annotation_shift(protected$end_dt, 1L)
   result <- vector("list", nrow(segments))
   result_count <- 0L
   for (i in seq_len(nrow(segments))) {
@@ -602,6 +638,7 @@ clip_segments_around_protected <- function(segments, protected) {
     return(segments[FALSE, , drop = FALSE])
   }
   result <- do.call(rbind, result[seq_len(result_count)])
+  result$end_dt <- annotation_shift(result$end_dt, -1L)
   rownames(result) <- NULL
   result
 }
@@ -689,7 +726,7 @@ merge_overlapping_same_value_segments <- function(
       for (i in 2:nrow(value_segments)) {
         next_segment <- value_segments[i, , drop = FALSE]
 
-        if (next_segment$start_dt <= current$end_dt) {
+        if (next_segment$start_dt <= annotation_shift(current$end_dt, 1L)) {
           current$end_dt <- max(current$end_dt, next_segment$end_dt)
 
           current_id <- current[[id_col]][1]
@@ -762,8 +799,8 @@ segment_state_key <- function(data, id_col, value_col) {
       "NA",
       as.character(data[[value_col]])
     ),
-    fmt(data$start_dt),
-    fmt(data$end_dt),
+    sprintf("%.0f", round(as.numeric(data$start_dt) * 1e6)),
+    sprintf("%.0f", round(as.numeric(data$end_dt) * 1e6)),
     sep = "|"
   )
   if ("no_source_update" %in% names(data)) {
@@ -821,7 +858,7 @@ get_sync_delete_ids <- function(
       table_name,
       protection_sql
     ),
-    params = list(timeseries_id, min_datetime)
+    params = list(timeseries_id, annotation_db_timestamp(min_datetime))
   )
 
   if (nrow(ids) == 0) {
@@ -939,8 +976,8 @@ reconcile_segment_changes <- function(
         )
         update_params <- list(
           proposed_row[[value_col]][1],
-          proposed_row$start_dt[1],
-          proposed_row$end_dt[1],
+          annotation_db_timestamp(proposed_row$start_dt[1]),
+          annotation_db_timestamp(proposed_row$end_dt[1]),
           proposed_row[[id_col]][1]
         )
       } else {
@@ -959,8 +996,8 @@ reconcile_segment_changes <- function(
         )
         update_params <- list(
           proposed_row[[value_col]][1],
-          proposed_row$start_dt[1],
-          proposed_row$end_dt[1],
+          annotation_db_timestamp(proposed_row$start_dt[1]),
+          annotation_db_timestamp(proposed_row$end_dt[1]),
           proposed_row[[protection_col]][1],
           proposed_row[[id_col]][1]
         )
@@ -976,8 +1013,8 @@ reconcile_segment_changes <- function(
         insert_params <- list(
           proposed_row$timeseries_id[1],
           proposed_row[[value_col]][1],
-          proposed_row$start_dt[1],
-          proposed_row$end_dt[1]
+          annotation_db_timestamp(proposed_row$start_dt[1]),
+          annotation_db_timestamp(proposed_row$end_dt[1])
         )
       } else {
         insert_sql <- sprintf(
@@ -989,8 +1026,8 @@ reconcile_segment_changes <- function(
         insert_params <- list(
           proposed_row$timeseries_id[1],
           proposed_row[[value_col]][1],
-          proposed_row$start_dt[1],
-          proposed_row$end_dt[1],
+          annotation_db_timestamp(proposed_row$start_dt[1]),
+          annotation_db_timestamp(proposed_row$end_dt[1]),
           proposed_row[[protection_col]][1]
         )
       }
@@ -1075,9 +1112,8 @@ adjust_grade <- function(
         "grade"
       ] <- unknown_grade
 
-      # Format the datetime to UTC. 'fmt' is a utility function in file utils.R
-      min_datetime <- fmt(min(data$datetime))
-      max_datetime <- fmt(max(data$datetime))
+      min_datetime <- annotation_db_timestamp(min(data$datetime))
+      max_datetime <- annotation_db_timestamp(max(data$datetime))
       sync_delete_ids <- integer()
 
       if (delete) {
@@ -1349,9 +1385,8 @@ adjust_qualifier <- function(
       for (tbl in names(datalist)) {
         data <- datalist[[tbl]]
 
-        # Format the datetime to UTC. 'fmt' is a utility function in file utils.R
-        min_datetime <- fmt(min(data$datetime))
-        max_datetime <- fmt(max(data$datetime))
+        min_datetime <- annotation_db_timestamp(min(data$datetime))
+        max_datetime <- annotation_db_timestamp(max(data$datetime))
 
         # Get the data where at least one of the following is true:
         # has an end datetime within the range of the data
@@ -1665,9 +1700,8 @@ adjust_approval <- function(
         "approval"
       ] <- unknown_approval
 
-      # Format the datetime to UTC. 'fmt' is a utility function in file utils.R
-      min_datetime <- fmt(min(data$datetime))
-      max_datetime <- fmt(max(data$datetime))
+      min_datetime <- annotation_db_timestamp(min(data$datetime))
+      max_datetime <- annotation_db_timestamp(max(data$datetime))
       sync_delete_ids <- integer()
 
       if (delete) {
@@ -1987,7 +2021,10 @@ adjust_note <- function(
           previous <- existing[existing$note_id == note_id]
           unchanged <- nrow(previous) == 1L &&
             identical(previous$note[[1L]], data$note[[i]]) &&
-            identical(previous$start_datetime[[1L]], data$start_datetime[[i]]) &&
+            identical(
+              previous$start_datetime[[1L]],
+              data$start_datetime[[i]]
+            ) &&
             identical(previous$end_datetime[[1L]], data$end_datetime[[i]]) &&
             identical(
               previous$no_source_update[[1L]],
@@ -2114,9 +2151,8 @@ adjust_owner <- function(con, timeseries_id, data, delete = FALSE) {
         )]
       }
 
-      # Format the datetime to UTC. 'fmt' is a utility function in file utils.R
-      min_datetime <- fmt(min(data$datetime))
-      max_datetime <- fmt(max(data$datetime))
+      min_datetime <- annotation_db_timestamp(min(data$datetime))
+      max_datetime <- annotation_db_timestamp(max(data$datetime))
       sync_delete_ids <- integer()
 
       if (delete) {
@@ -2281,9 +2317,8 @@ adjust_contributor <- function(con, timeseries_id, data, delete = FALSE) {
         )]
       }
 
-      # Format the datetime to UTC. 'fmt' is a utility function in file utils.R
-      min_datetime <- fmt(min(data$datetime))
-      max_datetime <- fmt(max(data$datetime))
+      min_datetime <- annotation_db_timestamp(min(data$datetime))
+      max_datetime <- annotation_db_timestamp(max(data$datetime))
       sync_delete_ids <- integer()
 
       if (delete) {
@@ -2548,7 +2583,8 @@ adjust_data_sharing_agreement <- function(
         new_segments = new_segments,
         value_col = "data_sharing_agreement_id",
         id_col = "timeseries_data_sharing_agreement_id",
-        timeseries_id = timeseries_id
+        timeseries_id = timeseries_id,
+        closed_ends = FALSE
       )
 
       # Now commit the changes to the database
