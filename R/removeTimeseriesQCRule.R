@@ -274,8 +274,8 @@ qc_remove_rule_output_ranges <- function(
     params = list(
       timeseries_id,
       qc_pg_int_array(unique(candidates$qualifier_type_id)),
-      min(candidates$start_dt),
-      max(candidates$end_dt)
+      annotation_db_timestamp(min(candidates$start_dt)),
+      annotation_db_timestamp(max(candidates$end_dt))
     )
   )
   if (!nrow(existing)) {
@@ -334,8 +334,8 @@ qc_remove_rule_output_ranges <- function(
       params = list(
         timeseries_id,
         q$qualifier_id[[1L]],
-        segments$start_dt[[1L]],
-        segments$end_dt[[1L]]
+        annotation_db_timestamp(segments$start_dt[[1L]]),
+        annotation_db_timestamp(segments$end_dt[[1L]])
       )
     )
     if (updated != 1L) {
@@ -349,8 +349,8 @@ qc_remove_rule_output_ranges <- function(
           as.integer(q$qualifier_type_id[[1L]]),
           nrow(segments) - 1L
         ),
-        start_datetime = segments$start_dt[-1L],
-        end_datetime = segments$end_dt[-1L],
+        start_datetime = annotation_db_timestamp(segments$start_dt[-1L]),
+        end_datetime = annotation_db_timestamp(segments$end_dt[-1L]),
         no_source_update = rep(FALSE, nrow(segments) - 1L),
         stringsAsFactors = FALSE
       )
@@ -443,18 +443,19 @@ qc_unique_rule_output_ranges <- function(
 #' @noRd
 #' @keywords internal
 qc_subtract_qualifier_ranges <- function(start_dt, end_dt, cuts) {
-  epsilon <- 1e-6
-  start <- as.numeric(start_dt)
-  end <- as.numeric(end_dt)
-  cut_start <- pmax(start, as.numeric(cuts$start_dt))
-  cut_end <- pmin(end, as.numeric(cuts$end_dt))
+  # Integer microsecond boundaries preserve the observation on each side of
+  # an inclusive cut without leaving that observation in both intervals.
+  start <- round(as.numeric(start_dt) * 1e6)
+  end <- round(as.numeric(end_dt) * 1e6)
+  cut_start <- pmax(start, round(as.numeric(cuts$start_dt) * 1e6))
+  cut_end <- pmin(end, round(as.numeric(cuts$end_dt) * 1e6))
   valid <- is.finite(cut_start) & is.finite(cut_end) & cut_start <= cut_end
   cut_start <- cut_start[valid]
   cut_end <- cut_end[valid]
   if (!length(cut_start)) {
     return(data.frame(
-      start_dt = as.POSIXct(start, origin = "1970-01-01", tz = "UTC"),
-      end_dt = as.POSIXct(end, origin = "1970-01-01", tz = "UTC")
+      start_dt = start_dt,
+      end_dt = end_dt
     ))
   }
 
@@ -466,7 +467,7 @@ qc_subtract_qualifier_ranges <- function(start_dt, end_dt, cuts) {
   for (i in seq_along(cut_start)) {
     if (
       !length(merged_start) ||
-        cut_start[[i]] > utils::tail(merged_end, 1L) + epsilon
+        cut_start[[i]] > utils::tail(merged_end, 1L) + 1
     ) {
       merged_start <- c(merged_start, cut_start[[i]])
       merged_end <- c(merged_end, cut_end[[i]])
@@ -483,13 +484,13 @@ qc_subtract_qualifier_ranges <- function(start_dt, end_dt, cuts) {
   cursor <- start
   for (i in seq_along(merged_start)) {
     if (merged_start[[i]] > cursor) {
-      left_end <- merged_start[[i]] - epsilon
+      left_end <- merged_start[[i]] - 1
       if (left_end >= cursor) {
         n_segments <- n_segments + 1L
         segments[[n_segments]] <- c(cursor, left_end)
       }
     }
-    cursor <- max(cursor, merged_end[[i]] + epsilon)
+    cursor <- max(cursor, merged_end[[i]] + 1)
     if (cursor > end) {
       break
     }
@@ -506,7 +507,11 @@ qc_subtract_qualifier_ranges <- function(start_dt, end_dt, cuts) {
   }
   values <- do.call(rbind, segments[seq_len(n_segments)])
   data.frame(
-    start_dt = as.POSIXct(values[, 1L], origin = "1970-01-01", tz = "UTC"),
-    end_dt = as.POSIXct(values[, 2L], origin = "1970-01-01", tz = "UTC")
+    start_dt = as.POSIXct(
+      values[, 1L] / 1e6,
+      origin = "1970-01-01",
+      tz = "UTC"
+    ),
+    end_dt = as.POSIXct(values[, 2L] / 1e6, origin = "1970-01-01", tz = "UTC")
   )
 }

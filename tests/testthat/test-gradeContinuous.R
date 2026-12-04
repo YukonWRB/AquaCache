@@ -524,13 +524,15 @@ local_qc_reconciliation <- function(.local_envir = parent.frame()) {
         return(data.frame(datetime = dt, value = 1))
       }
       if (grepl("SELECT max(datetime) AS d", statement, fixed = TRUE)) {
-        dt <- state$datetime[state$datetime < params[[2]]]
+        boundary <- as.POSIXct(params[[2]], format = "%Y-%m-%d %H:%M:%OS", tz = "UTC")
+        dt <- state$datetime[state$datetime < boundary]
         return(data.frame(
           d = if (length(dt)) max(dt) else state$datetime[NA_integer_]
         ))
       }
       if (grepl("SELECT min(datetime) AS d", statement, fixed = TRUE)) {
-        dt <- state$datetime[state$datetime > params[[2]]]
+        boundary <- as.POSIXct(params[[2]], format = "%Y-%m-%d %H:%M:%OS", tz = "UTC")
+        dt <- state$datetime[state$datetime > boundary]
         return(data.frame(
           d = if (length(dt)) min(dt) else state$datetime[NA_integer_]
         ))
@@ -564,8 +566,8 @@ local_qc_reconciliation <- function(.local_envir = parent.frame()) {
         }
         return(q[
           type_match &
-            q$start_dt <= params[[4]] &
-            q$end_dt >= params[[3]],
+            q$start_dt <= as.POSIXct(params[[4]], format = "%Y-%m-%d %H:%M:%OS", tz = "UTC") &
+            q$end_dt >= as.POSIXct(params[[3]], format = "%Y-%m-%d %H:%M:%OS", tz = "UTC"),
         ])
       }
       if (grepl("FROM public.qualifier_types", statement, fixed = TRUE)) {
@@ -585,8 +587,8 @@ local_qc_reconciliation <- function(.local_envir = parent.frame()) {
         grepl("UPDATE continuous.qualifiers", statement, fixed = TRUE)
       ) {
         i <- match(params[[1]], state$qualifiers$qualifier_id)
-        state$qualifiers$start_dt[i] <- params[[2]]
-        state$qualifiers$end_dt[i] <- params[[3]]
+        state$qualifiers$start_dt[i] <- as.POSIXct(params[[2]], format = "%Y-%m-%d %H:%M:%OS", tz = "UTC")
+        state$qualifiers$end_dt[i] <- as.POSIXct(params[[3]], format = "%Y-%m-%d %H:%M:%OS", tz = "UTC")
         state$writes <- state$writes + 1L
       } else if (
         !grepl(
@@ -610,8 +612,8 @@ local_qc_reconciliation <- function(.local_envir = parent.frame()) {
     },
     dbAppendTableRLS = function(con, table, value, ...) {
       expect_identical(table, "continuous.qualifiers")
-      value$start_dt <- value$start_datetime
-      value$end_dt <- value$end_datetime
+      value$start_dt <- as.POSIXct(value$start_datetime, format = "%Y-%m-%d %H:%M:%OS", tz = "UTC")
+      value$end_dt <- as.POSIXct(value$end_datetime, format = "%Y-%m-%d %H:%M:%OS", tz = "UTC")
       value$qualifier_id <- 100L + seq_len(nrow(value))
       state$qualifiers <- rbind(
         state$qualifiers,
