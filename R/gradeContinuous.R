@@ -6,11 +6,8 @@
 # here is an R function registered in qc_rule_registry; a catalogue row with
 # no R implementation stops gradeContinuous().
 #
-# Why not adjust_qualifier(): collapse_segments_with_split() rebuilds a
-# half-open time partition and skips zero-width intervals, so a qualifier on
-# a single reading - the common case for QC flags - would be dropped. It also
-# only fetches existing segments of the first row's qualifier type.
-# gradeContinuous() therefore reconciles its own ranges (qc_write_ranges()).
+# QC reconciles its managed outputs as ranges using the same placeholder
+# precedence as the other continuous annotation writers.
 #
 # The rules and the ERROR/SUS/CT/SSM/PSM mapping come from NWT ECC's legacy
 # QC (flag_data() in the nwtclimate package), so data loaded from that
@@ -554,46 +551,35 @@ qc_runs_to_ranges <- function(datetime, code) {
 #' severity: ERROR > SSM > PSM > CT > SUS.
 #'
 #' @details
-#' **One managed code per reading.** After grading, every reading in the
-#' window carries exactly one of the codes the grader manages: a new code
-#' replaces the old one rather than being added beside it, e.g. a reading
-#' first left UNS for lack of "ahead" context and later judged ERROR.
+#' **Managed codes.** A new known rule result replaces an editable managed
+#' qualifier at that timestamp. A baseline fills gaps without replacing a
+#' known qualifier.
 #'
 #' **Which ranges are replaced.** Only stored qualifiers of the codes the
 #' grader manages (`UNK`, `UNS`, `baseline`, `replace` and the codes its rules
-#' emit), inside the graded window, and only if not protected
-#' (`no_source_update = TRUE`). A baseline `UNK` or `UNS` is omitted where a
-#' different qualifier already covers the reading; a rule qualifier may
-#' overlap another non-placeholder qualifier.
-#' Codes it does not manage are left alone. Ranges it writes are
-#' source-managed (`no_source_update = FALSE`), so later runs can replace
-#' them.
+#' emit) can be replaced by new rule output. `UNK` and `UNS` are placeholders.
+#' Known qualifiers take precedence over them, including when the placeholder
+#' is protected. A known rule qualifier can overlap a different known code
+#' outside the managed set.
 #'
-#' Inactive saved assignments also contribute managed codes, so unprotected
-#' flags can be cleared to `baseline`. Previously auto-screened `S` ranges are
-#' reconsidered only for explicit rule-removal reconciliation (or when
-#' `reconcile_auto_screened = TRUE`). With no active rules, unprotected managed
-#' flags in the eligible graded window become `baseline`. Use `from = NULL` to
-#' clear the whole record. Series with no saved assignments are left alone. A
-#' preview also manages codes from saved assignments omitted from the proposed
-#' set.
+#' Inactive saved assignments also contribute managed codes. Previously
+#' auto-screened `S` ranges are reconsidered for explicit rule-removal
+#' reconciliation or when `reconcile_auto_screened = TRUE`. Use `from = NULL`
+#' to grade the whole record. A preview also considers codes from saved
+#' assignments omitted from the proposed set.
 #'
 #' **Approval-aware screening.** Readings whose current approval code is
 #' `UNK`, `UNS` or `N` (not reviewed), or which have no approval row, may be
 #' screened. Other approval codes are retained and excluded from automatic
-#' QC. Protected approval ranges keep their current code. Qualifier and
+#' QC. Protected known approval ranges keep their current code. Qualifier and
 #' approval writes are split around these ranges, including when no reading
 #' falls within an existing approval interval. `S` is included only when
 #' `reconcile_auto_screened = TRUE`, for explicit rule-removal reconciliation;
 #' it is otherwise treated as an existing approval that must be left alone.
 #'
-#' **Protected readings.** A reading covered by a protected range of a
-#' managed code gets no new code of any type: the protected range is never
-#' changed, and the grader writes around it. Rules only reproduce what they
-#' detect, so this is how a flag set some other way (by hand, or loaded from
-#' a legacy QC system) survives a regrade, and also a re-sync, which replaces
-#' unprotected qualifiers. With `from = NULL` the whole record is regraded,
-#' with a warning.
+#' **Protected readings.** The grader writes around protected known ranges
+#' of managed codes. A known rule output can trim or split a protected
+#' placeholder while preserving protection on the uncovered portions.
 #'
 #' **Windows.** Rules that look at neighbouring readings are given enough
 #' context either side of the graded readings, and readings near the start
@@ -856,7 +842,11 @@ gradeContinuous <- function(
       WHERE a.timeseries_id = $1
         AND a.start_datetime <= $3 AND a.end_datetime >= $2
       ORDER BY a.start_datetime",
-    params = list(tsid, annotation_db_timestamp(min(w$datetime)), annotation_db_timestamp(max(w$datetime)))
+    params = list(
+      tsid,
+      annotation_db_timestamp(min(w$datetime)),
+      annotation_db_timestamp(max(w$datetime))
+    )
   )
   approval_code <- rep("UNS", nrow(w))
   approval_protected <- rep(FALSE, nrow(w))
@@ -868,8 +858,9 @@ gradeContinuous <- function(
         approval_rows$end_dt[i]
       )
       approval_code[covered] <- approval_rows$approval_type_code[i]
-      approval_protected[covered] <-
-        approval_rows$no_source_update[i] %in% TRUE
+      approval_protected[covered] <- approval_rows$no_source_update[i] %in%
+        TRUE &&
+        !approval_rows$approval_type_code[i] %in% c("UNK", "UNS")
     }
   }
   approval_codes_allowing_qc <- c(
@@ -882,52 +873,35 @@ gradeContinuous <- function(
   w$code[!approval_allows_qc] <- NA_character_
   w$code[approval_allows_qc & is.na(w$code)] <- baseline
 
-  # Placeholder qualifiers carry no additional information when another
-  # qualifier already covers the reading, so do not write an overlapping
-  # baseline UNS/UNK range.
-  if (length(managed_ids)) {
-    other_qualifiers <- DBI::dbGetQuery(
-      con,
-      "SELECT q.start_datetime AS start_dt, q.end_datetime AS end_dt
-         FROM continuous.qualifiers q
-        WHERE q.timeseries_id = $1
-          AND NOT (q.qualifier_type_id = ANY($2::int[]))
-          AND q.start_datetime <= $4 AND q.end_datetime >= $3",
-      params = list(
-        tsid,
-        qc_pg_int_array(managed_ids),
-        annotation_db_timestamp(min(w$datetime)),
-        annotation_db_timestamp(max(w$datetime))
-      )
-    )
-    covered_by_other <- qc_covered(w$datetime, other_qualifiers)
-    placeholder <- w$code %in% c("UNK", "UNS")
-    w$code[placeholder & covered_by_other] <- NA_character_
-  }
+  placeholder_ids <- qualifier_types$qualifier_type_id[
+    qualifier_types$qualifier_type_code %in% c("UNK", "UNS")
+  ]
+  existing <- read_qualifier_ranges(con, tsid, min(w$datetime), max(w$datetime))
+  known <- existing[!existing$qualifier_type_id %in% placeholder_ids, ]
+  prot <- known[
+    known$no_source_update %in% TRUE & known$qualifier_type_id %in% managed_ids,
+  ]
+  placeholder_barriers <- rbind(
+    known,
+    existing[
+      existing$no_source_update %in%
+        TRUE &
+        existing$qualifier_type_id %in% placeholder_ids,
+    ]
+  )
+  placeholder <- w$code %in% c("UNK", "UNS")
+  w$code[
+    placeholder & qc_covered(w$datetime, placeholder_barriers)
+  ] <- NA_character_
 
   if (write && full_regrade) {
     warning(
       "gradeContinuous: timeseries ",
       tsid,
-      ": the WHOLE record is being regraded; unprotected ",
-      paste(managed, collapse = "/"),
-      " flags that no rule reproduces (e.g. manual ones) will become ",
-      baseline
+      ": the WHOLE record is being regraded; new rule flags can replace editable managed qualifiers."
     )
   }
 
-  # Protected readings keep their code (see details). Masking them to NA
-  # before building ranges also breaks runs there, so no new range spans one.
-  prot <- DBI::dbGetQuery(
-    con,
-    "SELECT q.start_datetime AS start_dt, q.end_datetime AS end_dt FROM continuous.qualifiers q JOIN public.qualifier_types t ON t.qualifier_type_id = q.qualifier_type_id WHERE q.timeseries_id = $1 AND q.no_source_update AND t.qualifier_type_code = ANY($2::text[]) AND q.start_datetime <= $4 AND q.end_datetime >= $3",
-    params = list(
-      tsid,
-      qc_pg_text_array(managed),
-      annotation_db_timestamp(min(w$datetime)),
-      annotation_db_timestamp(max(w$datetime))
-    )
-  )
   held <- qc_covered(w$datetime, prot) |
     !approval_allows_qc |
     approval_protected
@@ -939,7 +913,9 @@ gradeContinuous <- function(
   qc_candidates <- which(approval_allows_qc & !approval_protected)
   approval_barriers <- approval_rows[
     !approval_rows$approval_type_code %in% approval_codes_allowing_qc |
-      approval_rows$no_source_update %in% TRUE,
+      (approval_rows$no_source_update %in%
+        TRUE &
+        !approval_rows$approval_type_code %in% c("UNK", "UNS")),
     ,
     drop = FALSE
   ]
@@ -975,15 +951,30 @@ gradeContinuous <- function(
     qc_runs <- split(qc_candidates, run_id)
   }
   range_parts <- lapply(qc_runs, function(indices) {
+    datetime <- w$datetime[indices]
     run_ranges <- qc_runs_to_ranges(
-      w$datetime[indices],
+      datetime,
       ifelse(held[indices], NA_character_, w$code[indices])
     )
-    run_ranges[!is.na(run_ranges$code), , drop = FALSE]
+    placeholder <- run_ranges$code %in% c("UNK", "UNS")
+    revised <- rbind(
+      clip_segments_around_protected(
+        run_ranges[placeholder, ],
+        placeholder_barriers
+      ),
+      clip_segments_around_protected(
+        run_ranges[!placeholder & !is.na(run_ranges$code), ],
+        prot
+      )
+    )
+    revised$n <- findInterval(revised$end_dt, datetime) -
+      findInterval(revised$start_dt, datetime, left.open = TRUE)
+    revised[revised$n > 0L, , drop = FALSE]
   })
   range_parts <- Filter(function(x) nrow(x) > 0L, range_parts)
   ranges <- if (length(range_parts)) {
-    do.call(rbind, range_parts)
+    ranges <- do.call(rbind, range_parts)
+    ranges[order(ranges$start_dt), , drop = FALSE]
   } else {
     data.frame(
       code = character(),
@@ -1047,15 +1038,8 @@ gradeContinuous <- function(
   }
   tryCatch(
     {
-      for (indices in qc_runs) {
-        run_ranges <- qc_runs_to_ranges(
-          w$datetime[indices],
-          ifelse(held[indices], NA_character_, w$code[indices])
-        )
-        run_ranges <- run_ranges[!is.na(run_ranges$code), , drop = FALSE]
-        if (nrow(run_ranges)) {
-          qc_write_ranges(con, tsid, run_ranges, managed = managed)
-        }
+      for (run_ranges in range_parts) {
+        qc_write_ranges(con, tsid, run_ranges, managed = managed)
       }
       if (needs_approval_write) {
         for (indices in qc_runs) {
@@ -1063,7 +1047,12 @@ gradeContinuous <- function(
             next
           }
           withCallingHandlers(
-            adjust_approval(con, tsid, approval_data[indices, , drop = FALSE]),
+            adjust_approval(
+              con,
+              tsid,
+              approval_data[indices, , drop = FALSE],
+              source_update = TRUE
+            ),
             warning = function(warning) {
               stop(conditionMessage(warning), call. = FALSE)
             }
@@ -1125,7 +1114,11 @@ qc_add_grade <- function(con, timeseries_id, data) {
       WHERE a.timeseries_id = $1
         AND a.start_datetime <= $3 AND a.end_datetime >= $2
       ORDER BY a.start_datetime",
-    params = list(tsid, annotation_db_timestamp(min(data$datetime)), annotation_db_timestamp(max(data$datetime)))
+    params = list(
+      tsid,
+      annotation_db_timestamp(min(data$datetime)),
+      annotation_db_timestamp(max(data$datetime))
+    )
   )
   approval_code <- rep("UNS", nrow(data))
   approval_protected <- rep(FALSE, nrow(data))
@@ -1137,8 +1130,9 @@ qc_add_grade <- function(con, timeseries_id, data) {
         approval_rows$end_dt[i]
       )
       approval_code[covered] <- approval_rows$approval_type_code[i]
-      approval_protected[covered] <-
-        approval_rows$no_source_update[i] %in% TRUE
+      approval_protected[covered] <- approval_rows$no_source_update[i] %in%
+        TRUE &&
+        !approval_rows$approval_type_code[i] %in% c("UNK", "UNS")
     }
   }
   approval_allows_qc <- approval_code %in%
@@ -1154,10 +1148,13 @@ qc_add_grade <- function(con, timeseries_id, data) {
       WHERE g.timeseries_id = $1
         AND g.start_datetime <= $3 AND g.end_datetime >= $2
       ORDER BY g.start_datetime",
-    params = list(tsid, annotation_db_timestamp(min(data$datetime)), annotation_db_timestamp(max(data$datetime)))
+    params = list(
+      tsid,
+      annotation_db_timestamp(min(data$datetime)),
+      annotation_db_timestamp(max(data$datetime))
+    )
   )
   current_code <- rep("UNS", nrow(data))
-  protected <- rep(FALSE, nrow(data))
   if (nrow(current)) {
     for (i in seq_len(nrow(current))) {
       covered <- annotation_covers(
@@ -1166,33 +1163,22 @@ qc_add_grade <- function(con, timeseries_id, data) {
         current$end_dt[i]
       )
       current_code[covered] <- current$grade_type_code[i]
-      protected[covered] <- current$no_source_update[i] %in% TRUE
     }
   }
 
   fillable <- current_code %in%
     c("UNK", "UNS") &
-    !protected &
     approval_allows_qc
   data$grade <- as.character(data$grade)
   data$grade[!fillable] <- current_code[!fillable]
-  data$no_source_update <- protected
-  adjust_grade(con, tsid, data)
+  adjust_grade(con, tsid, data, source_update = TRUE)
 }
 
 #' Reconcile calculated qualifier ranges in a grading window
 #'
-#' Only codes listed in `managed` are replaced. Stored ranges inside the
-#' window are rebuilt; ranges straddling its edges are clipped, split, or joined
-#' to matching new ranges. Protected ranges remain unchanged, and overlapping
-#' new ranges of the same type are dropped with a warning. Codes outside the
-#' managed set are left alone.
-#'
-#' A prior imported range can extend through later QC ranges of other types.
-#' When clipping such a range, this helper finds the last reading before the
-#' new window that is not covered by a later-starting managed range. This avoids
-#' leaving a double-coded interval while preserving the imported range's
-#' earlier valid portion.
+#' Known rule ranges replace editable managed coverage and take precedence
+#' over placeholders. The final intervals are checked inside the write's
+#' savepoint.
 #'
 #' @param con AquaCache database connection.
 #' @param tsid Timeseries ID.
@@ -1200,237 +1186,128 @@ qc_add_grade <- function(con, timeseries_id, data) {
 #'   values from `qc_runs_to_ranges()`.
 #' @param managed Character vector of qualifier codes whose stored ranges may
 #'   be reconciled.
-#' @return Invisibly, counts of deleted, updated, and inserted qualifier rows.
 #' @noRd
 #' @keywords internal
 qc_write_ranges <- function(con, tsid, ranges, managed) {
-  types <- DBI::dbGetQuery(
-    con,
-    "SELECT qualifier_type_id, qualifier_type_code FROM public.qualifier_types"
-  )
-  missing_types <- setdiff(managed, types$qualifier_type_code)
-  if (length(missing_types)) {
-    stop(
-      "gradeContinuous: qualifier type(s) not in public.qualifier_types: ",
-      paste(missing_types, collapse = ", ")
+  write_annotations(con, tsid, "qualifiers", function() {
+    types <- DBI::dbGetQuery(
+      con,
+      "SELECT qualifier_type_id, qualifier_type_code FROM public.qualifier_types"
     )
-  }
-  ranges$qualifier_type_id <- types$qualifier_type_id[match(
-    ranges$code,
-    types$qualifier_type_code
-  )]
-  managed_ids <- types$qualifier_type_id[types$qualifier_type_code %in% managed]
-
-  ws <- min(ranges$start_dt)
-  we <- max(ranges$end_dt)
-  prev_dt <- DBI::dbGetQuery(
-    con,
-    "SELECT max(datetime) AS d FROM continuous.measurements_continuous WHERE timeseries_id = $1 AND datetime < $2",
-    params = list(tsid, annotation_db_timestamp(ws))
-  )$d
-  next_dt <- DBI::dbGetQuery(
-    con,
-    "SELECT min(datetime) AS d FROM continuous.measurements_continuous WHERE timeseries_id = $1 AND datetime > $2",
-    params = list(tsid, annotation_db_timestamp(we))
-  )$d
-  lo <- if (is.na(prev_dt)) ws else prev_dt
-  hi <- if (is.na(next_dt)) we else next_dt
-
-  # Overlapping [lo, hi] also catches ranges that merely touch the window
-  # (ending at prev_dt / starting at next_dt): those are merge candidates.
-  existing <- DBI::dbGetQuery(
-    con,
-    "SELECT qualifier_id, qualifier_type_id, start_datetime AS start_dt, end_datetime AS end_dt, no_source_update FROM continuous.qualifiers WHERE timeseries_id = $1 AND qualifier_type_id = ANY($2::int[]) AND start_datetime <= $4 AND end_datetime >= $3",
-    params = list(tsid, qc_pg_int_array(managed_ids), annotation_db_timestamp(lo), annotation_db_timestamp(hi))
-  )
-  prot <- existing[existing$no_source_update %in% TRUE, ]
-  edit <- existing[!existing$no_source_update %in% TRUE, ]
-
-  new <- data.frame(
-    qualifier_id = NA_integer_,
-    qualifier_type_id = ranges$qualifier_type_id,
-    start_dt = ranges$start_dt,
-    end_dt = ranges$end_dt,
-    role = "new",
-    stringsAsFactors = FALSE
-  )
-  if (nrow(prot)) {
-    blocked <- vapply(
-      seq_len(nrow(new)),
-      function(i) {
-        any(
-          prot$qualifier_type_id == new$qualifier_type_id[i] &
-            new$start_dt[i] <= prot$end_dt &
-            new$end_dt[i] >= prot$start_dt
-        )
-      },
-      logical(1)
+    missing_types <- setdiff(
+      unique(c(managed, ranges$code)),
+      types$qualifier_type_code
     )
-    if (any(blocked)) {
-      warning(
-        "gradeContinuous: timeseries ",
+    if (length(missing_types)) {
+      stop(
+        "gradeContinuous: qualifier type(s) not in public.qualifier_types: ",
+        paste(missing_types, collapse = ", ")
+      )
+    }
+    managed_ids <- types$qualifier_type_id[
+      types$qualifier_type_code %in% managed
+    ]
+    placeholder_ids <- types$qualifier_type_id[
+      types$qualifier_type_code %in% c("UNK", "UNS")
+    ]
+    incoming <- data.frame(
+      qualifier_id = NA_integer_,
+      timeseries_id = tsid,
+      qualifier_type_id = types$qualifier_type_id[match(
+        ranges$code,
+        types$qualifier_type_code
+      )],
+      start_dt = ranges$start_dt,
+      end_dt = ranges$end_dt,
+      no_source_update = FALSE
+    )
+    window <- c(min(incoming$start_dt), max(incoming$end_dt))
+    neighbours <- DBI::dbGetQuery(
+      con,
+      "SELECT (SELECT max(datetime) FROM continuous.measurements_continuous WHERE timeseries_id = $1 AND datetime < $2) AS earlier,
+              (SELECT min(datetime) FROM continuous.measurements_continuous WHERE timeseries_id = $1 AND datetime > $3) AS later",
+      params = list(
         tsid,
-        ": ",
-        sum(blocked),
-        " new range(s) overlap protected qualifiers of the same type and were not written"
+        annotation_db_timestamp(window[1L]),
+        annotation_db_timestamp(window[2L])
       )
-    }
-    new <- new[!blocked, ]
-  }
+    )
+    existing <- read_qualifier_ranges(
+      con,
+      tsid,
+      min(window[1L], neighbours$earlier, na.rm = TRUE),
+      max(window[2L], neighbours$later, na.rm = TRUE)
+    )
+    protected <- existing[
+      existing$no_source_update %in%
+        TRUE &
+        existing$qualifier_type_id %in% setdiff(managed_ids, placeholder_ids),
+    ]
+    incoming <- clip_segments_around_protected(incoming, protected)
 
-  # Clip editable ranges to outside the window. The left part keeps the id;
-  # a right part split off a range spanning the window is a new row.
-  parts <- list()
-  for (i in seq_len(nrow(edit))) {
-    e <- edit[i, ]
-    has_left <- e$start_dt < ws && !is.na(prev_dt) && prev_dt >= e$start_dt
-    has_right <- e$end_dt > we && !is.na(next_dt) && next_dt <= e$end_dt
-    if (has_left) {
-      # Last reading before the window covered by no LATER-STARTING range of
-      # another managed code (see the bridge note above): a bridge stretches
-      # an older range over newer ones, never the reverse, so the newer
-      # ranges keep their readings. Usually prev_dt itself.
-      left_end <- DBI::dbGetQuery(
-        con,
-        "SELECT m.datetime FROM continuous.measurements_continuous m WHERE m.timeseries_id = $1 AND m.datetime >= $2 AND m.datetime < $3 AND NOT EXISTS (SELECT 1 FROM continuous.qualifiers q WHERE q.timeseries_id = $1 AND q.qualifier_type_id = ANY($4::int[]) AND q.start_datetime > $2 AND m.datetime BETWEEN q.start_datetime AND q.end_datetime) ORDER BY m.datetime DESC LIMIT 1",
-        params = list(
-          tsid,
-          annotation_db_timestamp(e$start_dt),
-          annotation_db_timestamp(ws),
-          qc_pg_int_array(setdiff(managed_ids, e$qualifier_type_id))
-        )
-      )$datetime
-      has_left <- length(left_end) == 1 && !is.na(left_end)
-    }
-    if (has_left) {
-      parts[[length(parts) + 1]] <- data.frame(
-        qualifier_id = e$qualifier_id,
-        qualifier_type_id = e$qualifier_type_id,
-        start_dt = e$start_dt,
-        end_dt = min(e$end_dt, left_end),
-        role = "left"
+    # Continue a same-code run to a neighbouring reading when the seam is
+    # free. Every actual overlap is reconciled after these candidate joins.
+    for (side in names(neighbours)) {
+      reading <- neighbours[[side]]
+      if (is.na(reading)) {
+        next
+      }
+      before <- side == "earlier"
+      j <- which(
+        if (before) {
+          incoming$start_dt == window[1L]
+        } else {
+          incoming$end_dt == window[2L]
+        }
       )
-    }
-    if (has_right) {
-      parts[[length(parts) + 1]] <- data.frame(
-        qualifier_id = if (has_left) NA_integer_ else e$qualifier_id,
-        qualifier_type_id = e$qualifier_type_id,
-        start_dt = max(e$start_dt, next_dt),
-        end_dt = e$end_dt,
-        role = "right"
-      )
-    }
-  }
-  final <- do.call(rbind, c(parts, list(new)))
-
-  # Left seam: first new range + a left part of the same type ending at prev_dt.
-  i <- which(final$role == "new" & final$start_dt == ws)
-  j <- which(final$role == "left" & final$end_dt == prev_dt)
-  j <- j[final$qualifier_type_id[j] %in% final$qualifier_type_id[i]]
-  if (length(i) == 1 && length(j) == 1) {
-    final$end_dt[j] <- final$end_dt[i]
-    final$role[j] <- "merged"
-    final <- final[-i, ]
-  }
-  # Right seam: the range ending at the last reading + a right part of the
-  # same type starting at next_dt.
-  i <- which(final$role %in% c("new", "merged") & final$end_dt == we)
-  k <- which(final$role == "right" & final$start_dt == next_dt)
-  k <- k[final$qualifier_type_id[k] %in% final$qualifier_type_id[i]]
-  if (length(i) == 1 && length(k) == 1) {
-    final$end_dt[i] <- final$end_dt[k]
-    if (is.na(final$qualifier_id[i])) {
-      final$qualifier_id[i] <- final$qualifier_id[k]
-    }
-    final <- final[-k, ]
-  }
-
-  del <- setdiff(edit$qualifier_id, final$qualifier_id)
-  kept <- final[!is.na(final$qualifier_id), ]
-  was <- edit[match(kept$qualifier_id, edit$qualifier_id), ]
-  upd <- kept[kept$start_dt != was$start_dt | kept$end_dt != was$end_dt, ]
-  ins <- final[is.na(final$qualifier_id), ]
-
-  active <- dbTransBegin(con)
-  tryCatch(
-    {
-      if (length(del)) {
-        DBI::dbExecute(
-          con,
-          "DELETE FROM continuous.qualifiers WHERE qualifier_id = ANY($1::int[])",
-          params = list(qc_pg_int_array(del))
-        )
+      if (length(j) != 1L) {
+        next
       }
-      for (r in seq_len(nrow(upd))) {
-        DBI::dbExecute(
-          con,
-          "UPDATE continuous.qualifiers SET start_datetime = $2, end_datetime = $3 WHERE qualifier_id = $1",
-          params = list(
-            upd$qualifier_id[r],
-            annotation_db_timestamp(upd$start_dt[r]),
-            annotation_db_timestamp(upd$end_dt[r])
-          )
-        )
-      }
-      if (nrow(ins)) {
-        dbAppendTableRLS(
-          con,
-          "continuous.qualifiers",
-          data.frame(
-            timeseries_id = tsid,
-            qualifier_type_id = ins$qualifier_type_id,
-            start_datetime = annotation_db_timestamp(ins$start_dt),
-            end_datetime = annotation_db_timestamp(ins$end_dt),
-            no_source_update = FALSE
-          )
-        )
-      }
-      if (active) {
-        # Fire deferred constraints now, while a failure can still be rolled
-        # back cleanly. Only when we own the transaction.
-        DBI::dbExecute(con, "SET CONSTRAINTS ALL IMMEDIATE")
-        DBI::dbExecute(con, "COMMIT;")
+      previous_same <- existing$qualifier_type_id ==
+        incoming$qualifier_type_id[j] &
+        !existing$no_source_update &
+        if (before) existing$end_dt == reading else existing$start_dt == reading
+      from <- if (before) {
+        annotation_shift(reading, 1L)
       } else {
-        # Keep unrelated import constraints deferred, but surface QC range
-        # conflicts before grade_after_import releases its savepoint.
-        qc_validate_qualifier_overlaps(con)
+        annotation_shift(window[2L], 1L)
       }
-    },
-    error = function(e) {
-      if (active) {
-        DBI::dbExecute(con, "ROLLBACK;")
+      to <- if (before) {
+        annotation_shift(window[1L], -1L)
+      } else {
+        annotation_shift(reading, -1L)
       }
-      stop(e)
+      other <- existing$qualifier_type_id != incoming$qualifier_type_id[j]
+      if (
+        any(previous_same) &&
+          !any(other & existing$start_dt <= to & existing$end_dt >= from)
+      ) {
+        if (before) incoming$start_dt[j] <- from else incoming$end_dt[j] <- to
+      }
     }
-  )
-  invisible(list(
-    deleted = length(del),
-    updated = nrow(upd),
-    inserted = nrow(ins)
-  ))
-}
 
-#' Validate qualifier overlap constraints in a caller-owned transaction
-#'
-#' Temporarily checks the same-code exclusion and cross-code `UNK`/`UNS`
-#' constraints, then restores both to deferred mode. Other constraints are
-#' unchanged.
-#' @param con AquaCache database connection with an open transaction.
-#' @return Invisibly, `TRUE` after both constraints validate.
-#' @noRd
-#' @keywords internal
-qc_validate_qualifier_overlaps <- function(con) {
-  DBI::dbExecute(
-    con,
-    "SET CONSTRAINTS continuous.qualifiers_no_overlap,
-       continuous.check_special_qualifier_overlap IMMEDIATE"
-  )
-  DBI::dbExecute(
-    con,
-    "SET CONSTRAINTS continuous.qualifiers_no_overlap,
-       continuous.check_special_qualifier_overlap DEFERRED"
-  )
-  invisible(TRUE)
+    plan <- reconcile_qualifier_ranges(
+      existing,
+      incoming,
+      placeholder_ids,
+      TRUE,
+      replace_known_ids = managed_ids
+    )
+    reconcile_segment_changes(
+      con,
+      "continuous.qualifiers",
+      "qualifier_id",
+      "qualifier_type_id",
+      "qualifier_type_id",
+      existing,
+      plan$segments,
+      delete_ids = plan$delete_ids,
+      protection_col = "no_source_update",
+      source_update = TRUE,
+      override_protected_ids = plan$override_protected_ids,
+      placeholder_ids = placeholder_ids
+    )
+  })
 }
 
 #' Grade newly imported data inside an import's transaction

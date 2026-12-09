@@ -14,6 +14,8 @@
 #' The data.frame must contain a 'datetime' (POSIXct) OR 'date' (date) column. If specifying 'date' then the data is entered to `measurements_continuous` as one-day-period rows and database triggers maintain `measurements_calculated_daily`. 'value' (numeric) is also required, and optionally 'owner', 'contributor', 'share_with', 'approval', 'grade', 'qualifier'. Function [addNewContinuous()] will be called to add this data to the database. If a fetch source adapter is also specified it will be called to fetch more recent data than that in this data.frame.
 #'
 #' Source adapters are supplied in `source_adapters`. Each assignment may be used for fetching, synchronization, or both, and may be retained while temporarily inactive. The highest active priority (lowest number) is selected for each operation.
+#' If the selected fetch adapter is registered for forecasts, its updater
+#' populates `continuous.forecasts` for the configured timeseries.
 #'
 #' QC rules are not assigned automatically when a timeseries is added. Use
 #' [populateTimeseriesQCRules()] to apply the automatic policy defaults in
@@ -498,6 +500,17 @@ addACTimeseries <- function(
     con = con,
     data_domain = "continuous"
   )
+  forecast_updaters <- character()
+  if (any(vapply(source_adapters_by_series, nrow, integer(1)) > 0L)) {
+    capabilities <- getSourceAdapterCapabilities(
+      con,
+      data_domain = "continuous"
+    )
+    forecast_updaters <- stats::setNames(
+      capabilities$forecast_update_fx,
+      capabilities$source_fx
+    )
+  }
 
   if (!any(is.na(note))) {
     if (!inherits(note, "character")) {
@@ -572,6 +585,8 @@ addACTimeseries <- function(
         } else {
           fetch_source_fx <- NA_character_
         }
+
+        forecast_update_fx <- forecast_updaters[fetch_source_fx]
 
         aggregation_type_id <- DBI::dbGetQuery(
           con,
@@ -772,7 +787,12 @@ addACTimeseries <- function(
           }
         }
 
-        if (!is.na(fetch_source_fx)) {
+        if (!is.na(forecast_update_fx)) {
+          forecast_status <- getNewContinuousForecasts(con, timeseries_id = new_tsid)
+          if (identical(forecast_status$state, "failed")) {
+            stop(forecast_status$message[[1L]])
+          }
+        } else if (!is.na(fetch_source_fx)) {
           param_name <- DBI::dbGetQuery(
             con,
             paste0(

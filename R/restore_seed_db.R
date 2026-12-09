@@ -312,6 +312,16 @@ restore_seed_db <- function(
     )
   }
 
+  # Role OIDs in saved sets belong to the source cluster. A seed starts without
+  # personal settings, even if the supplied dump contained the table data.
+  has_saved_sets <- DBI::dbGetQuery(
+    target_con,
+    "SELECT to_regclass('application.saved_input_sets') IS NOT NULL AS present"
+  )$present[[1L]]
+  if (has_saved_sets) {
+    DBI::dbExecute(target_con, "TRUNCATE application.saved_input_sets")
+  }
+
   # Seed one point over the existing connection. The geometry trigger calls
   # PostGIS by name before the restored database has its default search path.
   DBI::dbWithTransaction(target_con, {
@@ -362,7 +372,7 @@ restore_seed_db <- function(
     aquacache_public_reader_grants_sql(
       con = target_con,
       excluded_tables = aquacache_restore_seed_excluded_tables(),
-      excluded_functions = NULL,
+      excluded_functions = "application.saved_set_caller()",
       excluded_schemas = c(
         "audit"
       )
@@ -456,11 +466,13 @@ restore_seed_db <- function(
           "'..."
         )
 
-        exclude_privilege_schemas = c("commentary")
-        exclude_privilege_objects = c(
+        exclude_privilege_schemas <- c("commentary")
+        exclude_privilege_objects <- c(
           "pg_stat_statements",
           "pg_stat_statements_info",
-          "pg_stat_statements_reset"
+          "pg_stat_statements_reset",
+          "saved_input_sets",
+          "saved_input_sets_set_id_seq"
         )
 
         aquacache_copy_privileges(
@@ -491,7 +503,10 @@ restore_seed_db <- function(
     )) >
       0
 
-    dbs <- DBI::dbGetQuery(target_con, "SELECT datname FROM pg_catalog.pg_database;")
+    dbs <- DBI::dbGetQuery(
+      target_con,
+      "SELECT datname FROM pg_catalog.pg_database;"
+    )
 
     if (test_exists) {
       # Run inside target database first
@@ -548,51 +563,67 @@ restore_seed_db <- function(
 
     DBI::dbExecute(target_con, "GRANT public_reader TO tester;")
 
-    for (i in schemas) {
-      schema_sql <- DBI::dbQuoteIdentifier(target_con, i)
-      DBI::dbExecute(
-        target_con,
-        sprintf(
-          "GRANT USAGE ON SCHEMA %s TO tester;",
-          schema_sql
+    DBI::dbWithTransaction(target_con, {
+      for (i in schemas) {
+        schema_sql <- DBI::dbQuoteIdentifier(target_con, i)
+        DBI::dbExecute(
+          target_con,
+          sprintf(
+            "GRANT USAGE ON SCHEMA %s TO tester;",
+            schema_sql
+          )
         )
-      )
 
-      DBI::dbExecute(
-        target_con,
-        sprintf(
-          "REVOKE CREATE ON SCHEMA %s FROM tester;",
-          schema_sql
+        DBI::dbExecute(
+          target_con,
+          sprintf(
+            "REVOKE CREATE ON SCHEMA %s FROM tester;",
+            schema_sql
+          )
         )
-      )
 
-      DBI::dbExecute(
-        target_con,
-        sprintf(
-          "GRANT SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER
-     ON ALL TABLES IN SCHEMA %s TO tester;",
-          schema_sql
+        DBI::dbExecute(
+          target_con,
+          sprintf(
+            "GRANT SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER
+       ON ALL TABLES IN SCHEMA %s TO tester;",
+            schema_sql
+          )
         )
-      )
 
-      DBI::dbExecute(
-        target_con,
-        sprintf(
-          "GRANT USAGE, SELECT, UPDATE
-     ON ALL SEQUENCES IN SCHEMA %s TO tester;",
-          schema_sql
+        DBI::dbExecute(
+          target_con,
+          sprintf(
+            "GRANT USAGE, SELECT, UPDATE
+       ON ALL SEQUENCES IN SCHEMA %s TO tester;",
+            schema_sql
+          )
         )
-      )
 
-      DBI::dbExecute(
-        target_con,
-        sprintf(
-          "GRANT EXECUTE
-     ON ALL FUNCTIONS IN SCHEMA %s TO tester;",
-          schema_sql
+        DBI::dbExecute(
+          target_con,
+          sprintf(
+            "GRANT EXECUTE
+       ON ALL FUNCTIONS IN SCHEMA %s TO tester;",
+            schema_sql
+          )
         )
-      )
-    }
+      }
+      if (has_saved_sets) {
+        DBI::dbExecute(
+          target_con,
+          "REVOKE ALL ON application.saved_input_sets FROM tester"
+        )
+        DBI::dbExecute(
+          target_con,
+          "REVOKE ALL ON SEQUENCE application.saved_input_sets_set_id_seq FROM tester"
+        )
+        DBI::dbExecute(
+          target_con,
+          "REVOKE ALL ON FUNCTION application.saved_set_caller() FROM tester"
+        )
+      }
+    })
   }
 
   restore_complete <- TRUE
@@ -848,7 +879,9 @@ aquacache_restore_seed_excluded_tables <- function() {
     "continuous.measurements_continuous",
     "application.api_requests",
     "application.feedback",
-    "application.images"
+    "application.images",
+    "application.saved_input_sets",
+    "application.saved_input_sets_set_id_seq"
   )
 }
 
@@ -944,6 +977,7 @@ BEGIN
       AND n.nspname NOT LIKE 'pg_%'
       AND n.nspname <> 'information_schema'
       AND n.nspname <> ALL(excluded_schemas)
+      AND format('%I.%I', n.nspname, c.relname) <> ALL(excluded_tables)
   LOOP
     EXECUTE format(
       'GRANT USAGE, SELECT ON SEQUENCE %I.%I TO public_reader',
@@ -1311,11 +1345,11 @@ aquacache_download_seed_dump <- function(url) {
 
   message("Downloading SQL dump from URL...")
 
-    curl::curl_download(
-      url = url,
-      destfile = path,
-      quiet = TRUE
-    )
+  curl::curl_download(
+    url = url,
+    destfile = path,
+    quiet = TRUE
+  )
 
   if (!file.exists(path) || file.info(path)$size == 0) {
     cleanup()

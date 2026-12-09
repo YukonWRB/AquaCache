@@ -13,6 +13,7 @@
 #' A timeseries whose selected synchronization assignment uses
 #' `downloadAquarius` needs credentials in `.Renviron` or in that assignment's
 #' arguments; see [downloadAquarius()].
+#' Forecast adapters use their registered updater.
 #'
 #' Transmission adapters can attach operational import-run IDs to their result.
 #' After comparison and database writing, `synchronize_continuous()` finalizes
@@ -211,9 +212,13 @@ synchronize_continuous <- function(
            tsa.source_fx_args,
            tsa.synchronize_priority
          FROM continuous.timeseries_source_adapters tsa
+         LEFT JOIN public.source_adapter_capabilities capability
+           ON capability.source_fx = tsa.source_fx
+          AND capability.data_domain = tsa.data_domain
          WHERE tsa.timeseries_id = t.timeseries_id
            AND tsa.active
            AND tsa.synchronize_priority IS NOT NULL
+           AND capability.forecast_update_fx IS NULL
          ORDER BY
            tsa.synchronize_priority,
            tsa.timeseries_source_adapter_id
@@ -283,7 +288,7 @@ synchronize_continuous <- function(
   missing_source <- is.na(all_timeseries$source_fx)
   if (any(missing_source)) {
     warning(
-      "The following timeseries have no active source-adapter assignment ",
+      "The following timeseries have no active observation adapter ",
       "with a synchronize priority and will be ignored: ",
       paste(all_timeseries$timeseries_id[missing_source], collapse = ", "),
       "."
@@ -292,7 +297,7 @@ synchronize_continuous <- function(
   }
   if (nrow(all_timeseries) == 0L) {
     stop(
-      "Could not find any timeseries with an active source-adapter ",
+      "Could not find any timeseries with an active observation adapter ",
       "assignment for synchronization."
     )
   }
@@ -611,7 +616,10 @@ synchronize_continuous <- function(
       active_trans <- dbTransBegin(con)
       execute_write_fx <- function() {
         withCallingHandlers(
-          write_fx(),
+          {
+            write_fx()
+            validate_annotation_overlaps(con, c("grades", "approvals", "qualifiers", "owners", "contributors"))
+          },
           warning = function(w) {
             stop(structure(
               list(message = conditionMessage(w), call = NULL),

@@ -2,11 +2,12 @@
 #'
 #' @description
 #'
-#' Retrieves new real-time data starting from the last local data point. The
-#' active assignment with the lowest fetch priority in
+#' Retrieves new real-time observations starting from the last local data point.
+#' The active observation assignment with the lowest fetch priority in
 #' `continuous.timeseries_source_adapters` supplies each timeseries' source
 #' function and arguments. Timeseries without an eligible assignment are
-#' ignored. See [addACTimeseries()] for creating assignments.
+#' ignored. Use [getNewContinuousForecasts()] to refresh forecasts. See
+#' [addACTimeseries()] for creating assignments.
 #'
 #' If you are a developer, note that download or source functions MUST be registered in AquaCache using function [registerSourceAdapterArguments()], and that this operation would normally be completed using the 'patch' system. See patch_56.R for examples.
 #'
@@ -168,9 +169,13 @@ getNewContinuous <- function(
           tsa.source_fx_args,
           tsa.fetch_priority
         FROM continuous.timeseries_source_adapters tsa
+        LEFT JOIN public.source_adapter_capabilities capability
+          ON capability.source_fx = tsa.source_fx
+         AND capability.data_domain = tsa.data_domain
         WHERE tsa.timeseries_id = t.timeseries_id
           AND tsa.active
           AND tsa.fetch_priority IS NOT NULL
+          AND capability.forecast_update_fx IS NULL
         ORDER BY tsa.fetch_priority, tsa.timeseries_source_adapter_id
         LIMIT 1
       ) source ON TRUE
@@ -245,9 +250,13 @@ getNewContinuous <- function(
             tsa.source_fx_args,
             tsa.fetch_priority
           FROM continuous.timeseries_source_adapters tsa
+          LEFT JOIN public.source_adapter_capabilities capability
+            ON capability.source_fx = tsa.source_fx
+           AND capability.data_domain = tsa.data_domain
           WHERE tsa.timeseries_id = t.timeseries_id
             AND tsa.active
             AND tsa.fetch_priority IS NOT NULL
+            AND capability.forecast_update_fx IS NULL
           ORDER BY tsa.fetch_priority, tsa.timeseries_source_adapter_id
           LIMIT 1
         ) source ON TRUE
@@ -322,7 +331,7 @@ getNewContinuous <- function(
         nrow(all_timeseries) != nrow(requested_timeseries)
     ) {
       warning(
-        "At least one requested timeseries ID was not found or has no active source-adapter assignment with a fetch priority."
+        "At least one requested timeseries ID was not found or has no active observation adapter with a fetch priority."
       )
     }
   }
@@ -803,6 +812,7 @@ getNewContinuous <- function(
         tryCatch(
           {
             write_fx()
+            validate_annotation_overlaps(con, c("grades", "approvals", "qualifiers", "owners", "contributors"))
             DBI::dbExecute(con, "COMMIT;")
           },
           error = function(e) {
@@ -820,6 +830,7 @@ getNewContinuous <- function(
         tryCatch(
           {
             write_fx()
+            validate_annotation_overlaps(con, c("grades", "approvals", "qualifiers", "owners", "contributors"))
             DBI::dbExecute(con, paste("RELEASE SAVEPOINT", savepoint))
           },
           error = function(e) {

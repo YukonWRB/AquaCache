@@ -60,9 +60,13 @@ dailyUpdate <- function(
        WHERE EXISTS (
          SELECT 1
          FROM continuous.timeseries_source_adapters tsa
+         JOIN public.source_adapter_capabilities capability
+           ON capability.source_fx = tsa.source_fx
+          AND capability.data_domain = tsa.data_domain
          WHERE tsa.timeseries_id = t.timeseries_id
            AND tsa.active
            AND tsa.fetch_priority IS NOT NULL
+           AND capability.forecast_update_fx IS NULL
        )"
     )
   } else {
@@ -76,9 +80,13 @@ dailyUpdate <- function(
         ") AND EXISTS (
            SELECT 1
            FROM continuous.timeseries_source_adapters tsa
+           JOIN public.source_adapter_capabilities capability
+             ON capability.source_fx = tsa.source_fx
+            AND capability.data_domain = tsa.data_domain
            WHERE tsa.timeseries_id = t.timeseries_id
              AND tsa.active
              AND tsa.fetch_priority IS NOT NULL
+             AND capability.forecast_update_fx IS NULL
          )"
       )
     )
@@ -89,12 +97,12 @@ dailyUpdate <- function(
         warning(
           "Could not find one of the timeseries_ids that you specified: ID ",
           fail,
-          " is missing from the database."
+          " has no active observation fetch assignment or is missing from the database."
         ),
         warning(
           "Could not find some of the timeseries_ids that you specified: IDs ",
           paste(fail, collapse = ", "),
-          " are missing from the database."
+          " have no active observation fetch assignment or are missing from the database."
         )
       )
     }

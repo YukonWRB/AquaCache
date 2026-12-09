@@ -1,5 +1,7 @@
-test_that("addACTimeseries accepts integer IDs and mixed sub-locations", {
+test_that("addACTimeseries accepts mixed sub-locations and routes registered forecasts", {
   inserted_locations <- list()
+  inserted_forecast <- NULL
+  updated_forecast <- NULL
 
   local_mocked_bindings(
     dbGetQuery = function(con, statement, params = NULL, ...) {
@@ -59,6 +61,17 @@ test_that("addACTimeseries accepts integer IDs and mixed sub-locations", {
         inserted_locations[[length(inserted_locations) + 1L]] <<- params[1:3]
         return(data.frame(timeseries_id = 200L + length(inserted_locations)))
       }
+      if (
+        grepl("SELECT DISTINCT ON (tsa.timeseries_id)", statement, fixed = TRUE)
+      ) {
+        expect_identical(params, list(FALSE, "{202}"))
+        return(data.frame(
+          timeseries_id = inserted_forecast$series_id,
+          timeseries_source_adapter_id = 901L,
+          source_fx = "otherForecastSource",
+          forecast_update_fx = "updateECCCPrognos"
+        ))
+      }
       stop("Unexpected query in addACTimeseries test: ", statement)
     },
     dbExecute = function(con, statement, params = NULL, ...) {
@@ -71,13 +84,34 @@ test_that("addACTimeseries accepts integer IDs and mixed sub-locations", {
   )
   local_mocked_bindings(
     resolve_parameter_matrix_state = function(...) 1L,
-    source_adapter_assignments_normalize = function(...) {
+    getSourceAdapterCapabilities = function(...) {
       data.frame(
-        active = logical(),
-        fetch_priority = integer(),
-        source_fx = character()
+        source_fx = c("otherForecastSource", "downloadWSC"),
+        forecast_update_fx = c("updateECCCPrognos", NA_character_)
       )
     },
+    source_adapter_assignments_insert = function(
+      con,
+      data_domain,
+      series_id,
+      assignments
+    ) {
+      inserted_forecast <<- list(
+        series_id = as.integer(series_id),
+        sources = assignments$source_fx
+      )
+    },
+    updateECCCPrognos = function(con, timeseries_ids, assignment_ids) {
+      expect_identical(as.integer(timeseries_ids), inserted_forecast$series_id)
+      expect_identical(assignment_ids, 901L)
+      updated_forecast <<- as.integer(timeseries_ids)
+      data.frame(
+        timeseries_id = timeseries_ids,
+        rows_downloaded = 1L,
+        rows_written = 1L
+      )
+    },
+    getNewContinuous = function(...) stop("Unexpected observation fetch"),
     .package = "AquaCache"
   )
 
@@ -94,6 +128,13 @@ test_that("addACTimeseries accepts integer IDs and mixed sub-locations", {
     record_rate = c("1 hour", "1 hour"),
     share_with = c("public_reader", "public_reader"),
     owner = c(1L, 1L),
+    source_adapters = list(
+      NULL,
+      data.frame(
+        source_fx = c("downloadWSC", "otherForecastSource"),
+        fetch_priority = c(2L, 1L)
+      )
+    ),
     note = c(NA_character_, NA_character_),
     con = structure(list(), class = "mock_con")
   )))
@@ -101,4 +142,9 @@ test_that("addACTimeseries accepts integer IDs and mixed sub-locations", {
     inserted_locations,
     list(list(1L, NA_integer_, 10L), list(1L, 7L, 11L))
   )
+  expect_identical(
+    inserted_forecast$sources,
+    c("downloadWSC", "otherForecastSource")
+  )
+  expect_identical(updated_forecast, 202L)
 })
