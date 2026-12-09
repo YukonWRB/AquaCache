@@ -9,7 +9,8 @@ RWISConnect(
   host = Sys.getenv("rwisHost", "rwis.gov.yk.ca"),
   port = Sys.getenv("rwisPort", "5432"),
   username = Sys.getenv("rwisUser"),
-  password = Sys.getenv("rwisPass")
+  password = Sys.getenv("rwisPass"),
+  connect_timeout = Sys.getenv("PGCONNECT_TIMEOUT", "0")
 )
 }
 \arguments{
@@ -22,6 +23,9 @@ RWISConnect(
 \item{username}{Username. Refrain from using username with write privileges unless you absolutely know what you're doing.}
 
 \item{password}{Password.}
+
+\item{connect_timeout}{Connection timeout in seconds. Defaults to the
+PostgreSQL client environment setting.}
 }
 \value{
 A connection to the database

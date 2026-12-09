@@ -800,8 +800,18 @@ nesdis_get_routes <- function(
   con,
   route_ids,
   effective_at,
-  start_datetime = NULL
+  start_datetime = NULL,
+  location_id = NULL
 ) {
+  params <- list(effective_at)
+  if (!is.null(start_datetime)) {
+    params <- c(params, list(start_datetime))
+  }
+  location_filter <- ""
+  if (!is.null(location_id)) {
+    params <- c(params, list(location_id))
+    location_filter <- sprintf(" AND s.location_id = $%s", length(params))
+  }
   route_filter <- if (is.null(route_ids)) {
     ""
   } else {
@@ -843,16 +853,13 @@ nesdis_get_routes <- function(
       ""
     },
     route_filter,
+    location_filter,
     " ORDER BY r.transmission_route_id"
   )
   data.table::as.data.table(DBI::dbGetQuery(
     con,
     sql,
-    params = if (is.null(start_datetime)) {
-      list(effective_at)
-    } else {
-      list(effective_at, start_datetime)
-    }
+    params = params
   ))
 }
 

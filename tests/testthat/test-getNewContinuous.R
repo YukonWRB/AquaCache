@@ -724,7 +724,14 @@ test_that("getNewContinuous applies registry behavior to another provider", {
     adjust_contributor = function(...) invisible(TRUE),
     adjust_data_sharing_agreement = function(...) invisible(TRUE),
     dbAppendTableRLS = function(con, table, value) invisible(TRUE),
-    downloadRWIS = function(start_datetime, con, timeseries_id, ...) {
+    downloadRWIS = function(
+      start_datetime,
+      con,
+      timeseries_id,
+      username = NULL,
+      password = NULL,
+      ...
+    ) {
       captured_ids <<- c(captured_ids, timeseries_id)
       data.frame(datetime = start_datetime, value = 1)
     },
@@ -1010,7 +1017,13 @@ test_that("getNewContinuous does not delete history when period calculation need
         inject_timeseries_id = FALSE
       )
     },
-    downloadRWIS = function(start_datetime, con, ...) {
+    downloadRWIS = function(
+      start_datetime,
+      con,
+      username = NULL,
+      password = NULL,
+      ...
+    ) {
       new_rows
     },
     .package = "AquaCache"
@@ -1088,7 +1101,13 @@ test_that("getNewContinuous rolls back a failed series write to its savepoint", 
         inject_timeseries_id = FALSE
       )
     },
-    downloadRWIS = function(start_datetime, con, ...) {
+    downloadRWIS = function(
+      start_datetime,
+      con,
+      username = NULL,
+      password = NULL,
+      ...
+    ) {
       captured$called <- TRUE
       invalid_rows
     },
@@ -1247,7 +1266,13 @@ test_that("getNewContinuous leaves daily refresh to database triggers", {
       captured$value <- value
       invisible(TRUE)
     },
-    downloadRWIS = function(start_datetime, con, ...) {
+    downloadRWIS = function(
+      start_datetime,
+      con,
+      username = NULL,
+      password = NULL,
+      ...
+    ) {
       new_rows
     },
     .package = "AquaCache"

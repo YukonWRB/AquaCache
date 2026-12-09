@@ -17,7 +17,8 @@ sourceAdapterArgument(
   minimum = NULL,
   maximum = NULL,
   step = NULL,
-  advanced = FALSE
+  advanced = FALSE,
+  test_input = NULL
 )
 }
 \arguments{
@@ -48,6 +49,11 @@ managed arguments, how it is supplied.}
 
 \item{advanced}{Whether clients should place the control in an advanced
 section.}
+
+\item{test_input}{Optional input for a one-off test or discovery request.
+Use \code{"login"} for a username/password pair, \code{"username"} and \code{"password"}
+on separate arguments, or \code{"server"} for an HTTPS endpoint. This does
+not change how the argument is supplied or saved for scheduled fetches.}
 }
 \value{
 A validated JSON-compatible argument descriptor.

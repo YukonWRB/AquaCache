@@ -17,14 +17,15 @@ adjust_qualifier(
 
 \item{timeseries_id}{The target timeseries_id}
 
-\item{data}{A data.frame with columns for 'datetime' and 'qualifier'. 'datetime' should be POSIXct and 'qualifier' should either character (in which case it must refer to entries in column 'qualifier_type_code' of table 'qualifiers' or integer/numeric, in which case it must refer to column 'qualifier_type_id' of the same table.}
+\item{data}{A data.frame with POSIXct \code{datetime} and \code{qualifier} codes or
+IDs. Multiple qualifiers at one timestamp can be comma-separated.}
 
 \item{delete}{Logical. If TRUE, the function will delete qualifiers which come entirely after the start of 'data'. This ensures synchronization with remote data stores and is called as TRUE from the 'synchronize' functions.}
 
 \item{source_update}{Logical. Set TRUE when \code{data} came from a source
-adapter or synchronization workflow. Existing intervals marked
-\code{no_source_update} are then immutable. Direct/manual calls leave this FALSE
-and may set \code{data$no_source_update} explicitly.}
+adapter or synchronization workflow. Source protection is preserved where
+a known qualifier does not replace an \code{UNK} or \code{UNS} placeholder. Manual
+calls may set \code{data$no_source_update} explicitly.}
 }
 \value{
 Modifies the 'qualifiers' table in the database.
@@ -34,8 +35,7 @@ Adjust the qualifier of a timeseries in the database
 }
 \details{
 \code{UNK} and \code{UNS} are placeholders and cannot overlap another qualifier.
-Incoming placeholder values are skipped where a specific qualifier already
-exists. Incoming specific values replace overlapping editable placeholders;
-source updates preserve protected placeholder ranges. Different specific
-qualifier types may still overlap.
+Known qualifiers take precedence over placeholders, including protected
+placeholders. Uncovered portions retain the placeholder's protection flag.
+Different known qualifier types can overlap.
 }

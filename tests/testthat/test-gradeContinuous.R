@@ -440,10 +440,13 @@ test_that("qualifier exclusion validation is scoped to the QC constraint", {
      VALUES ($1, $2, '2999-01-01 00:30:00+00', '2999-01-01 01:30:00+00', FALSE)",
     params = list(tsid, qualifier_type_id)
   )
-  expect_error(qc_validate_qualifier_overlaps(con), "qualifiers_no_overlap")
+  expect_error(
+    validate_annotation_overlaps(con, "qualifiers"),
+    "qualifiers_no_overlap"
+  )
   DBI::dbExecute(con, "ROLLBACK TO SAVEPOINT qc_overlap_probe")
   DBI::dbExecute(con, "RELEASE SAVEPOINT qc_overlap_probe")
-  expect_true(qc_validate_qualifier_overlaps(con))
+  expect_null(validate_annotation_overlaps(con, "qualifiers"))
 })
 
 # Exercise the public grader and its real range writer against an in-memory
@@ -512,8 +515,8 @@ local_qc_reconciliation <- function(.local_envir = parent.frame()) {
           param_name = "test",
           utc_offset = 0,
           rate_s = 3600,
-          first_dt = state$datetime[1],
-          last_dt = state$datetime[6]
+          first_dt = min(state$datetime),
+          last_dt = max(state$datetime)
         ))
       }
       if (
@@ -523,18 +526,26 @@ local_qc_reconciliation <- function(.local_envir = parent.frame()) {
         dt <- dt[dt >= params[[2]] & dt <= params[[3]]]
         return(data.frame(datetime = dt, value = 1))
       }
-      if (grepl("SELECT max(datetime) AS d", statement, fixed = TRUE)) {
-        boundary <- as.POSIXct(params[[2]], format = "%Y-%m-%d %H:%M:%OS", tz = "UTC")
-        dt <- state$datetime[state$datetime < boundary]
+      if (grepl("AS earlier,", statement, fixed = TRUE)) {
+        start <- as.POSIXct(
+          params[[2]],
+          format = "%Y-%m-%d %H:%M:%OS",
+          tz = "UTC"
+        )
+        end <- as.POSIXct(
+          params[[3]],
+          format = "%Y-%m-%d %H:%M:%OS",
+          tz = "UTC"
+        )
+        before <- state$datetime[state$datetime < start]
+        after <- state$datetime[state$datetime > end]
         return(data.frame(
-          d = if (length(dt)) max(dt) else state$datetime[NA_integer_]
-        ))
-      }
-      if (grepl("SELECT min(datetime) AS d", statement, fixed = TRUE)) {
-        boundary <- as.POSIXct(params[[2]], format = "%Y-%m-%d %H:%M:%OS", tz = "UTC")
-        dt <- state$datetime[state$datetime > boundary]
-        return(data.frame(
-          d = if (length(dt)) min(dt) else state$datetime[NA_integer_]
+          earlier = if (length(before)) {
+            max(before)
+          } else {
+            state$datetime[NA_integer_]
+          },
+          later = if (length(after)) min(after) else state$datetime[NA_integer_]
         ))
       }
       if (grepl("FROM continuous.approvals", statement, fixed = TRUE)) {
@@ -542,32 +553,16 @@ local_qc_reconciliation <- function(.local_envir = parent.frame()) {
       }
       if (grepl("FROM continuous.qualifiers", statement, fixed = TRUE)) {
         q <- state$qualifiers
-        if (grepl("q.no_source_update", statement, fixed = TRUE)) {
-          codes <- state$types$qualifier_type_code[match(
-            q$qualifier_type_id,
-            state$types$qualifier_type_id
-          )]
-          q <- q[
-            q$no_source_update &
-              vapply(
-                codes,
-                function(code) {
-                  grepl(paste0('"', code, '"'), params[[2]], fixed = TRUE)
-                },
-                logical(1)
-              ),
-          ]
-          return(q[, c("start_dt", "end_dt")])
-        }
-        ids <- as.integer(strsplit(gsub("[{}]", "", params[[2]]), ",")[[1]])
-        type_match <- q$qualifier_type_id %in% ids
-        if (grepl("NOT (q.qualifier_type_id", statement, fixed = TRUE)) {
-          type_match <- !type_match
-        }
+        q$timeseries_id <- rep(1L, nrow(q))
         return(q[
-          type_match &
-            q$start_dt <= as.POSIXct(params[[4]], format = "%Y-%m-%d %H:%M:%OS", tz = "UTC") &
-            q$end_dt >= as.POSIXct(params[[3]], format = "%Y-%m-%d %H:%M:%OS", tz = "UTC"),
+          q$start_dt <=
+            as.POSIXct(params[[3]], format = "%Y-%m-%d %H:%M:%OS", tz = "UTC") &
+            q$end_dt >=
+              as.POSIXct(
+                params[[2]],
+                format = "%Y-%m-%d %H:%M:%OS",
+                tz = "UTC"
+              ),
         ])
       }
       if (grepl("FROM public.qualifier_types", statement, fixed = TRUE)) {
@@ -578,7 +573,10 @@ local_qc_reconciliation <- function(.local_envir = parent.frame()) {
     dbExecute = function(con, statement, params = NULL, ...) {
       state$statements <- c(state$statements, statement)
       if (grepl("DELETE FROM continuous.qualifiers", statement, fixed = TRUE)) {
-        ids <- as.integer(strsplit(gsub("[{}]", "", params[[1]]), ",")[[1]])
+        ids <- as.integer(strsplit(
+          sub(".*qualifier_id IN \\(([^)]+)\\).*", "\\1", statement),
+          ","
+        )[[1]])
         state$qualifiers <- state$qualifiers[
           !state$qualifiers$qualifier_id %in% ids,
         ]
@@ -586,9 +584,39 @@ local_qc_reconciliation <- function(.local_envir = parent.frame()) {
       } else if (
         grepl("UPDATE continuous.qualifiers", statement, fixed = TRUE)
       ) {
-        i <- match(params[[1]], state$qualifiers$qualifier_id)
-        state$qualifiers$start_dt[i] <- as.POSIXct(params[[2]], format = "%Y-%m-%d %H:%M:%OS", tz = "UTC")
-        state$qualifiers$end_dt[i] <- as.POSIXct(params[[3]], format = "%Y-%m-%d %H:%M:%OS", tz = "UTC")
+        i <- match(params[[5]], state$qualifiers$qualifier_id)
+        state$qualifiers$qualifier_type_id[i] <- params[[1L]]
+        state$qualifiers$start_dt[i] <- as.POSIXct(
+          params[[2]],
+          format = "%Y-%m-%d %H:%M:%OS",
+          tz = "UTC"
+        )
+        state$qualifiers$end_dt[i] <- as.POSIXct(
+          params[[3]],
+          format = "%Y-%m-%d %H:%M:%OS",
+          tz = "UTC"
+        )
+        state$qualifiers$no_source_update[i] <- params[[4L]]
+        state$writes <- state$writes + 1L
+      } else if (startsWith(statement, "INSERT INTO continuous.qualifiers")) {
+        state$qualifiers <- rbind(
+          state$qualifiers,
+          data.frame(
+            qualifier_id = max(c(99L, state$qualifiers$qualifier_id)) + 1L,
+            qualifier_type_id = params[[2L]],
+            start_dt = as.POSIXct(
+              params[[3L]],
+              format = "%Y-%m-%d %H:%M:%OS",
+              tz = "UTC"
+            ),
+            end_dt = as.POSIXct(
+              params[[4L]],
+              format = "%Y-%m-%d %H:%M:%OS",
+              tz = "UTC"
+            ),
+            no_source_update = params[[5L]]
+          )
+        )
         state$writes <- state$writes + 1L
       } else if (
         !grepl(
@@ -605,21 +633,11 @@ local_qc_reconciliation <- function(.local_envir = parent.frame()) {
   )
   local_mocked_bindings(
     dbTransBegin = function(...) state$owns_transaction,
+    lock_annotation_series = function(...) invisible(NULL),
     adjust_approval = function(con, tsid, data, ...) {
       state$approval_writes <- state$approval_writes + 1L
       state$approval_data <- data
       invisible(NULL)
-    },
-    dbAppendTableRLS = function(con, table, value, ...) {
-      expect_identical(table, "continuous.qualifiers")
-      value$start_dt <- as.POSIXct(value$start_datetime, format = "%Y-%m-%d %H:%M:%OS", tz = "UTC")
-      value$end_dt <- as.POSIXct(value$end_datetime, format = "%Y-%m-%d %H:%M:%OS", tz = "UTC")
-      value$qualifier_id <- 100L + seq_len(nrow(value))
-      state$qualifiers <- rbind(
-        state$qualifiers,
-        value[, names(state$qualifiers)]
-      )
-      state$writes <- state$writes + 1L
     },
     .package = "AquaCache",
     .env = .local_envir
@@ -627,24 +645,12 @@ local_qc_reconciliation <- function(.local_envir = parent.frame()) {
   state
 }
 
-test_that("the last inactive rule's flags reconcile to baseline", {
+test_that("the baseline does not replace known qualifiers from inactive rules", {
   state <- local_qc_reconciliation()
   before <- state$qualifiers
   expect_warning(summary <- gradeContinuous(NULL, 1L), "WHOLE record")
-  expect_equal(
-    summary,
-    data.frame(code = "UNS", n = 4L, ranges = 2L, approval_readings = 0L)
-  )
-  # Protected ERROR and unrelated GW survive; all old editable QC codes go.
-  expect_setequal(state$qualifiers$qualifier_type_id, c(3L, 6L, 7L))
-  expect_identical(
-    state$qualifiers[state$qualifiers$qualifier_id < 100L, ],
-    before[c(3, 6), ]
-  )
-  baseline <- state$qualifiers[state$qualifiers$qualifier_type_id == 7L, ]
-  expect_equal(baseline$start_dt, state$datetime[c(1, 4)])
-  expect_equal(baseline$end_dt, state$datetime[c(2, 5)])
-  expect_false(any(baseline$no_source_update))
+  expect_null(summary)
+  expect_identical(state$qualifiers, before)
 })
 
 test_that("previewing removal of every assignment reconciles without writing", {
@@ -657,22 +663,31 @@ test_that("previewing removal of every assignment reconciles without writing", {
     assignments = data.frame(),
     write = FALSE
   )
-  expect_equal(preview$readings$code, c(rep("UNS", 5), NA_character_))
+  expect_true(all(is.na(preview$readings$code)))
   expect_equal(preview$protected, 1L)
   expect_identical(state$qualifiers, before)
   expect_identical(state$writes, 0L)
 })
 
-test_that("import grading clears inactive flags only inside its window", {
+test_that("import grading splits a baseline around a qualifier between readings", {
   state <- local_qc_reconciliation()
-  expect_true(grade_after_import(NULL, 1L, from = state$datetime[4]))
-  expect_setequal(
-    state$qualifiers$qualifier_id[state$qualifiers$qualifier_id < 100L],
-    c(1L, 2L, 3L, 6L)
-  )
+  known <- state$qualifiers[2L, , drop = FALSE]
+  rownames(known) <- NULL
+  state$qualifiers <- known
+  state$datetime <- state$datetime[c(1L, 3L)]
+  preview <- gradeContinuous(NULL, 1L, from = state$datetime[1L], write = FALSE)
+  expect_equal(preview$ranges$n, c(1L, 1L))
+  expect_true(grade_after_import(NULL, 1L, from = state$datetime[1L]))
+  expect_identical(state$qualifiers[1L, , drop = FALSE], known)
   baseline <- state$qualifiers[state$qualifiers$qualifier_type_id == 7L, ]
-  expect_equal(baseline$start_dt, state$datetime[4])
-  expect_equal(baseline$end_dt, state$datetime[5])
+  expect_equal(
+    baseline$start_dt,
+    c(state$datetime[1L], annotation_shift(known$end_dt, 1L))
+  )
+  expect_equal(
+    baseline$end_dt,
+    c(annotation_shift(known$start_dt, -1L), state$datetime[2L])
+  )
 })
 
 test_that("remaining active rules still replace inactive rules' output", {

@@ -220,6 +220,10 @@ source_adapter_supports_runtime_argument <- function(capability, name) {
 #' @param minimum,maximum,step Optional numeric control constraints.
 #' @param advanced Whether clients should place the control in an advanced
 #'   section.
+#' @param test_input Optional input for a one-off test or discovery request.
+#'   Use `"login"` for a username/password pair, `"username"` and `"password"`
+#'   on separate arguments, or `"server"` for an HTTPS endpoint. This does
+#'   not change how the argument is supplied or saved for scheduled fetches.
 #'
 #' @return A validated JSON-compatible argument descriptor.
 #' @export
@@ -236,7 +240,8 @@ sourceAdapterArgument <- function(
   minimum = NULL,
   maximum = NULL,
   step = NULL,
-  advanced = FALSE
+  advanced = FALSE,
+  test_input = NULL
 ) {
   source <- match.arg(source)
   argument <- list(
@@ -252,7 +257,8 @@ sourceAdapterArgument <- function(
     minimum = minimum,
     maximum = maximum,
     step = step,
-    advanced = advanced
+    advanced = advanced,
+    test_input = test_input
   )
   argument <- argument[!vapply(argument, is.null, logical(1))]
   validateSourceAdapterArgumentSchema(
@@ -429,6 +435,7 @@ validateSourceAdapterArgumentSchema <- function(
   )
 
   argument_names <- character(length(arguments))
+  test_inputs <- character(length(arguments))
   for (i in seq_along(arguments)) {
     argument <- arguments[[i]]
     if (!is.list(argument) || is.null(names(argument))) {
@@ -448,6 +455,18 @@ validateSourceAdapterArgumentSchema <- function(
       stop("Argument '", name, "' has an invalid source classification.")
     }
     argument_names[[i]] <- name
+    if (!is.null(argument$test_input)) {
+      test_input <- argument$test_input
+      if (
+        !is.character(test_input) ||
+          length(test_input) != 1L ||
+          !test_input %in% c("login", "username", "password", "server") ||
+          !source %in% c("user", "environment")
+      ) {
+        stop("Argument '", name, "' has an invalid test_input.")
+      }
+      test_inputs[[i]] <- test_input
+    }
 
     if (
       is.null(argument$help) ||
@@ -528,6 +547,9 @@ validateSourceAdapterArgumentSchema <- function(
       ),
       "."
     )
+  }
+  if (anyDuplicated(test_inputs[nzchar(test_inputs)])) {
+    stop("argument_schema test_input values must be unique.")
   }
 
   if (isTRUE(check_function)) {

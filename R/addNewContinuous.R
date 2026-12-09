@@ -403,31 +403,44 @@ addNewContinuous <- function(
   } # end commit_fx
 
   activeTrans <- dbTransBegin(con) # returns TRUE if a transaction is not already in progress and was set up, otherwise commit will happen in the original calling function.
-  if (activeTrans) {
-    tryCatch(
-      {
-        commit_fx(con, df, last_data_point, tsid)
-        utils::getFromNamespace(
-          "grade_after_import_if_data",
-          "AquaCache"
-        )(con, tsid, df$datetime)
-        DBI::dbExecute(con, "COMMIT;")
-      },
-      error = function(e) {
-        DBI::dbExecute(con, "ROLLBACK;")
-        warning(
-          "addNewContinuous: Failed to append new data. Returned error: ",
-          e$message,
-          "."
-        )
+  if (!activeTrans) {
+    DBI::dbExecute(con, "SAVEPOINT add_new_continuous")
+  }
+  committed <- tryCatch(
+    {
+      commit_fx(con, df, last_data_point, tsid)
+      utils::getFromNamespace("grade_after_import_if_data", "AquaCache")(
+        con,
+        tsid,
+        df$datetime
+      )
+      validate_annotation_overlaps(
+        con,
+        c("grades", "approvals", "qualifiers", "owners", "contributors")
+      )
+      DBI::dbExecute(
+        con,
+        if (activeTrans) "COMMIT" else "RELEASE SAVEPOINT add_new_continuous"
+      )
+      TRUE
+    },
+    error = function(e) {
+      if (!activeTrans) {
+        DBI::dbExecute(con, "ROLLBACK TO SAVEPOINT add_new_continuous")
+        DBI::dbExecute(con, "RELEASE SAVEPOINT add_new_continuous")
+        stop(e)
       }
-    )
-  } else {
-    commit_fx(con, df, last_data_point, tsid)
-    utils::getFromNamespace(
-      "grade_after_import_if_data",
-      "AquaCache"
-    )(con, tsid, df$datetime)
+      DBI::dbExecute(con, "ROLLBACK")
+      warning(
+        "addNewContinuous: Failed to append new data. ",
+        conditionMessage(e),
+        call. = FALSE
+      )
+      FALSE
+    }
+  )
+  if (!committed) {
+    return(invisible(NULL))
   }
   message(
     "addNewContinuous: Successfully added new data to timeseries_id ",

@@ -22,13 +22,18 @@ adjust_approval(
 \item{delete}{Logical. If TRUE, the function will delete approvals which come entirely after the start of 'data'. This ensures synchronization with remote data stores and is called as TRUE from the 'synchronize' functions.}
 
 \item{source_update}{Logical. Set TRUE when \code{data} came from a source
-adapter or synchronization workflow. Existing intervals marked
-\code{no_source_update} are then immutable. Direct/manual calls leave this FALSE
-and may set \code{data$no_source_update} explicitly.}
+adapter or synchronization workflow. Source protection is preserved where
+a known approval does not replace an \code{UNK} or \code{UNS} placeholder. Manual
+calls may set \code{data$no_source_update} explicitly.}
 }
 \value{
 Modifies the 'approvals' table in the database.
 }
 \description{
 Adjust the approval of a timeseries in the database
+}
+\details{
+Known approvals take precedence over \code{UNK} and \code{UNS} on shared
+timestamps. Covered portions of placeholders are removed, including when
+the placeholder is source-protected.
 }

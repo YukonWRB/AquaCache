@@ -10,7 +10,9 @@ downloadRWIS(
   start_datetime,
   end_datetime = Sys.time(),
   con = NULL,
-  rwis = NULL
+  rwis = NULL,
+  username = Sys.getenv("rwisUser"),
+  password = Sys.getenv("rwisPass")
 )
 }
 \arguments{
@@ -25,6 +27,9 @@ downloadRWIS(
 \item{con}{A connection to the aquacache database, necessary to allow for the mapping of NWIS approvals, grades, and qualifiers to the database. If left NULL connection will be made and closed automatically using the function \code{\link[=AquaConnect]{AquaConnect()}} and its default parameters.}
 
 \item{rwis}{A connection to the RWIS database. If left NULL a connection will be made and closed automatically using the function \code{\link[=RWISConnect]{RWISConnect()}} and its default parameters.}
+
+\item{username, password}{Optional RWIS credentials for this request when
+\code{rwis} is omitted. Defaults come from \code{rwisUser} and \code{rwisPass}.}
 }
 \value{
 A data.frame object of hydrometric data, with datetimes in UTC-0.

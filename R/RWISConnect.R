@@ -9,6 +9,8 @@
 #' @param port Connection port.
 #' @param username Username. Refrain from using username with write privileges unless you absolutely know what you're doing.
 #' @param password Password.
+#' @param connect_timeout Connection timeout in seconds. Defaults to the
+#'   PostgreSQL client environment setting.
 #' @return A connection to the database
 #'
 #' @seealso [AquaConnect()] for establishing a connection to the WRB's hydrometric database.
@@ -21,7 +23,8 @@ RWISConnect <- function(
   host = Sys.getenv("rwisHost", "rwis.gov.yk.ca"),
   port = Sys.getenv("rwisPort", "5432"),
   username = Sys.getenv("rwisUser"),
-  password = Sys.getenv("rwisPass")
+  password = Sys.getenv("rwisPass"),
+  connect_timeout = Sys.getenv("PGCONNECT_TIMEOUT", "0")
 ) {
   # Check that each parameter is a non-empty string
   params <- list(
@@ -52,7 +55,8 @@ RWISConnect <- function(
     host = params$host,
     port = params$port,
     user = params$username,
-    password = params$password
+    password = params$password,
+    connect_timeout = as.character(connect_timeout)
   )
 
   if (!DBI::dbIsValid(RWIS)) {

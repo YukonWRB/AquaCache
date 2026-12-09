@@ -40,6 +40,119 @@ annotation_db_timestamp <- function(datetime) {
   value
 }
 
+# Resolve every token independently. Mixed ID/code inputs and missing values
+# must not change how the following values are interpreted.
+annotation_type_ids <- function(value, type_ids, codes) {
+  text <- trimws(as.character(value))
+  ids <- type_ids[match(text, codes)]
+  numeric_id <- is.na(ids) & grepl("^[0-9]+$", text)
+  ids[numeric_id] <- type_ids[match(
+    suppressWarnings(as.integer(text[numeric_id])),
+    type_ids
+  )]
+  ids[is.na(text) | !nzchar(text)] <- type_ids[match("UNS", codes)]
+  ids[is.na(ids)] <- type_ids[match("UNK", codes)]
+  ids
+}
+
+lock_annotation_series <- function(con, timeseries_id) {
+  DBI::dbGetQuery(
+    con,
+    "SELECT pg_advisory_xact_lock(hashtext('continuous.annotation_write'), $1::integer)",
+    params = list(timeseries_id)
+  )
+  invisible(NULL)
+}
+
+# These are the named AquaCache constraints on each series' annotations.
+# Surface deferred failures inside the writer/import savepoint.
+validate_annotation_overlaps <- function(con, tables) {
+  checks <- paste0("continuous.", tables, "_no_overlap")
+  if ("qualifiers" %in% tables) {
+    checks <- c(checks, "continuous.check_special_qualifier_overlap")
+  }
+  checks <- paste(checks, collapse = ", ")
+  DBI::dbExecute(con, paste("SET CONSTRAINTS", checks, "IMMEDIATE"))
+  DBI::dbExecute(con, paste("SET CONSTRAINTS", checks, "DEFERRED"))
+  invisible(NULL)
+}
+
+write_annotations <- function(con, timeseries_id, table, write) {
+  active <- dbTransBegin(con)
+  savepoint <- paste0("write_annotations_", table)
+  if (!active) {
+    DBI::dbExecute(con, paste("SAVEPOINT", savepoint))
+  }
+  tryCatch(
+    {
+      lock_annotation_series(con, timeseries_id)
+      if (isTRUE(write())) {
+        validate_annotation_overlaps(con, table)
+      }
+      DBI::dbExecute(
+        con,
+        if (active) "COMMIT" else paste("RELEASE SAVEPOINT", savepoint)
+      )
+    },
+    error = function(e) {
+      if (!active) {
+        DBI::dbExecute(con, paste("ROLLBACK TO SAVEPOINT", savepoint))
+        DBI::dbExecute(con, paste("RELEASE SAVEPOINT", savepoint))
+        stop(e)
+      }
+      DBI::dbExecute(con, "ROLLBACK")
+      warning(
+        "Failed to update continuous.",
+        table,
+        " for series ",
+        timeseries_id,
+        ". ",
+        conditionMessage(e),
+        call. = FALSE
+      )
+    }
+  )
+}
+
+# Keep one input value per PostgreSQL timestamp for exclusive annotations.
+# For qualifiers keep distinct known codes and one placeholder only if the
+# instant has no known code. Stable ordering retains the first equal-priority
+# input (for qualifiers, the lowest rank).
+annotation_prefer_input <- function(
+  data,
+  value_col,
+  placeholder_ids,
+  qualifiers = FALSE
+) {
+  value <- data[[value_col]]
+  instant <- round(as.numeric(data$datetime) * 1e6)
+  placeholder <- value %in% placeholder_ids
+  if (!qualifiers) {
+    rows <- order(instant, placeholder)
+    return(data[rows[!duplicated(instant[rows])], , drop = FALSE])
+  }
+  rows <- order(instant, placeholder, data$rank)
+  known_at <- unique(instant[!placeholder])
+  rows <- rows[!placeholder[rows] | !instant[rows] %in% known_at]
+  key <- data.frame(
+    instant = instant[rows],
+    type = ifelse(placeholder[rows], 0L, value[rows])
+  )
+  data[rows[!duplicated(key)], , drop = FALSE]
+}
+
+changed_annotation_ids <- function(original, proposed, id_col, type_col) {
+  original <- original[
+    order(original$start_dt, original$end_dt),
+    ,
+    drop = FALSE
+  ]
+  original[[id_col]][
+    !segment_state_key(original, id_col, type_col) %in%
+      segment_state_key(proposed, id_col, type_col)
+  ]
+}
+
 #' @title Collapse segments with split
 #' @description
 #'  Collapse existing segments with new segments, splitting at boundaries and optionally bridging the latest existing segment to the next new segment if they have the same value.
@@ -286,292 +399,140 @@ collapse_segments_with_split <- function(
   final
 }
 
-#' @title Build interval segments from point attributes
-#' @description Collapse ordered point attributes into segments, retaining
-#' source-protection boundaries even when the attribute value is unchanged.
-#' @param data A data.frame containing `datetime`, a value column, and optional
-#' `no_source_update`.
-#' @param value_col Attribute value column.
-#' @param id_col Segment ID column to create.
-#' @param timeseries_id Target time series.
-#' @return A data.frame of interval segments.
-#' @noRd
-#' @keywords internal
 build_attribute_segments <- function(data, value_col, id_col, timeseries_id) {
   data <- data[order(data$datetime), , drop = FALSE]
-  if (!("no_source_update" %in% names(data))) {
+  if (!"no_source_update" %in% names(data)) {
     data$no_source_update <- FALSE
   }
   data$no_source_update[is.na(data$no_source_update)] <- FALSE
-
-  new_run <- c(
+  starts <- which(c(
     TRUE,
-    data[[value_col]][-1] != utils::head(data[[value_col]], -1) |
-      data$no_source_update[-1] != utils::head(data$no_source_update, -1)
-  )
-  run_id <- cumsum(new_run)
-  starts <- match(unique(run_id), run_id)
-  ends <- vapply(
-    unique(run_id),
-    function(x) max(which(run_id == x)),
-    integer(1)
-  )
-
+    data[[value_col]][-1L] != utils::head(data[[value_col]], -1L) |
+      data$no_source_update[-1L] != utils::head(data$no_source_update, -1L)
+  ))
+  ends <- c(starts[-1L] - 1L, nrow(data))
   segments <- data.frame(
     id = NA_integer_,
     timeseries_id = timeseries_id,
     value = data[[value_col]][starts],
     start_dt = data$datetime[starts],
     end_dt = data$datetime[ends],
-    no_source_update = data$no_source_update[starts],
-    stringsAsFactors = FALSE
+    no_source_update = data$no_source_update[starts]
   )
-  names(segments)[names(segments) == "id"] <- id_col
-  names(segments)[names(segments) == "value"] <- value_col
+  names(segments)[c(1L, 3L)] <- c(id_col, value_col)
   segments
 }
 
-#' Reconcile incoming qualifiers with existing placeholder intervals
-#'
-#' Removes conflicting incoming placeholder rows and trims or replaces
-#' overlapping editable `UNK`/`UNS` intervals so placeholder qualifiers do not
-#' overlap more informative qualifiers. Existing specific qualifiers and
-#' protected placeholders take precedence. Other specific qualifier types may
-#' continue to overlap.
-#' @param con An open AquaCache database connection.
-#' @param timeseries_id The continuous timeseries receiving the qualifiers.
-#' @param data Normalized incoming qualifier rows, including `datetime`,
-#'   `qualifier`, `rank`, and `no_source_update` columns.
-#' @param special_type_ids Qualifier type ids for the `UNK` and `UNS`
-#'   placeholder types.
-#' @param source_update Whether the incoming rows come from a source refresh;
-#'   protected existing placeholders are preserved during source updates.
-#' @return The incoming rows that can be safely written after removing rows
-#'   that conflict with existing qualifier intervals.
-#' @noRd
-#' @keywords internal
-reconcile_qualifier_placeholders <- function(
-  con,
-  timeseries_id,
-  data,
-  special_type_ids,
-  source_update
-) {
-  if (!nrow(data) || !length(special_type_ids)) {
-    return(data)
-  }
-
-  min_dt <- min(data$datetime)
-  max_dt <- max(data$datetime)
-  current <- DBI::dbGetQuery(
+# Read all qualifier codes in the window, since a placeholder can conflict
+# with any code, including codes the current writer does not manage.
+read_qualifier_ranges <- function(con, timeseries_id, from, to) {
+  DBI::dbGetQuery(
     con,
-    "SELECT q.qualifier_id, q.timeseries_id, q.qualifier_type_id,
-            q.start_datetime AS start_dt, q.end_datetime AS end_dt, q.no_source_update
-       FROM continuous.qualifiers q
-      WHERE q.timeseries_id = $1
-        AND q.start_datetime <= $3 AND q.end_datetime >= $2
-      ORDER BY q.start_datetime, q.qualifier_id",
-    params = list(timeseries_id, annotation_db_timestamp(min_dt), annotation_db_timestamp(max_dt))
-  )
-  current_special <- current[
-    current$qualifier_type_id %in% special_type_ids,
-    ,
-    drop = FALSE
-  ]
-  current_specific <- current[
-    !current$qualifier_type_id %in% special_type_ids,
-    ,
-    drop = FALSE
-  ]
-  drop <- rep(FALSE, nrow(data))
-
-  # A specific qualifier in the same input row wins over UNK/UNS. If two
-  # placeholders are supplied, retain the first one in source order.
-  for (indices in split(seq_len(nrow(data)), as.character(data$datetime))) {
-    specific <- indices[
-      !data$qualifier[indices] %in% special_type_ids
-    ]
-    placeholders <- indices[
-      data$qualifier[indices] %in% special_type_ids
-    ]
-    if (length(placeholders) && length(specific)) {
-      drop[placeholders] <- TRUE
-    } else if (length(placeholders) > 1L) {
-      keep <- placeholders[which.min(data$rank[placeholders])]
-      drop[setdiff(placeholders, keep)] <- TRUE
-    }
-  }
-
-  # A placeholder never replaces a specific qualifier already stored on the
-  # series. Protected placeholders also block a source update from writing a
-  # more specific value over them.
-  for (i in which(!drop)) {
-    overlaps_specific <- if (data$qualifier[i] %in% special_type_ids) {
-      annotation_covers(
-        data$datetime[i],
-        current_specific$start_dt,
-        current_specific$end_dt
-      )
-    } else {
-      rep(FALSE, nrow(current_specific))
-    }
-    overlaps_protected_placeholder <- if (source_update) {
-      current_special$qualifier_type_id != data$qualifier[i] &
-        current_special$no_source_update %in% TRUE &
-        annotation_covers(
-          data$datetime[i],
-          current_special$start_dt,
-          current_special$end_dt
-        )
-    } else {
-      rep(FALSE, nrow(current_special))
-    }
-    if (any(overlaps_specific) || any(overlaps_protected_placeholder)) {
-      drop[i] <- TRUE
-    }
-  }
-  if (any(drop)) {
-    warning(
-      "adjust_qualifier: skipped ",
-      sum(drop),
-      " incoming placeholder or qualifier value(s) that overlap a more informative or protected qualifier."
-    )
-    data <- data[!drop, , drop = FALSE]
-  }
-  if (!nrow(data)) {
-    return(data)
-  }
-
-  # Build the incoming intervals by source rank, matching the normal
-  # qualifier segmenting logic. A code change breaks a run even if the same
-  # code appears again later. Protected special intervals have already caused
-  # overlapping source rows to be removed above.
-  groups <- split(
-    seq_len(nrow(data)),
-    data$rank
-  )
-  incoming_parts <- list()
-  for (indices in groups) {
-    indices <- indices[order(data$datetime[indices])]
-    d <- data[indices, , drop = FALSE]
-    run <- c(
-      TRUE,
-      d$qualifier[-1L] != utils::head(d$qualifier, -1L) |
-        d$no_source_update[-1L] != utils::head(d$no_source_update, -1L)
-    )
-    run_id <- cumsum(run)
-    for (value in unique(run_id)) {
-      rows <- which(run_id == value)
-      incoming_parts[[length(incoming_parts) + 1L]] <- data.frame(
-        qualifier_type_id = d$qualifier[rows[1L]],
-        start_dt = d$datetime[rows[1L]],
-        end_dt = d$datetime[rows[length(rows)]],
-        source_rows = I(list(indices[rows]))
-      )
-    }
-  }
-  incoming <- do.call(rbind, incoming_parts)
-
-  # Input points can form a continuous interval across a gap with no row in
-  # it. Recheck the full intervals so a placeholder cannot bridge a specific
-  # qualifier, and a source update cannot bridge a protected placeholder.
-  segment_conflict <- logical(nrow(incoming))
-  for (i in seq_len(nrow(incoming))) {
-    if (incoming$qualifier_type_id[i] %in% special_type_ids) {
-      segment_conflict[i] <- any(
-        current_specific$start_dt <= incoming$end_dt[i] &
-          current_specific$end_dt >= incoming$start_dt[i]
-      )
-    }
-    if (source_update && !segment_conflict[i]) {
-      segment_conflict[i] <- any(
-        current_special$qualifier_type_id != incoming$qualifier_type_id[i] &
-          current_special$no_source_update %in% TRUE &
-          current_special$start_dt <= incoming$end_dt[i] &
-          current_special$end_dt >= incoming$start_dt[i]
-      )
-    }
-  }
-  if (any(segment_conflict)) {
-    conflicting_rows <- unique(unlist(
-      incoming$source_rows[segment_conflict],
-      use.names = FALSE
-    ))
-    warning(
-      "adjust_qualifier: skipped ",
-      length(conflicting_rows),
-      " incoming row(s) whose qualifier interval overlaps a specific or protected placeholder qualifier."
-    )
-    return(reconcile_qualifier_placeholders(
-      con,
+    "SELECT qualifier_id, timeseries_id, qualifier_type_id, no_source_update,
+            start_datetime AS start_dt, end_datetime AS end_dt
+       FROM continuous.qualifiers
+      WHERE timeseries_id = $1 AND start_datetime <= $3 AND end_datetime >= $2
+      ORDER BY start_datetime, qualifier_id",
+    params = list(
       timeseries_id,
-      data[-conflicting_rows, , drop = FALSE],
-      special_type_ids,
-      source_update
-    ))
-  }
-  if (!nrow(current_special)) {
-    return(data)
-  }
-
-  # Incoming specific qualifiers replace overlapping editable placeholders;
-  # an incoming UNS/UNK also replaces the other placeholder code. Preserve
-  # portions of existing ranges outside the changed intervals.
-  replacements <- list()
-  for (i in seq_len(nrow(current_special))) {
-    old <- current_special[i, , drop = FALSE]
-    cuts <- incoming[
-      incoming$qualifier_type_id != old$qualifier_type_id &
-        incoming$start_dt <= old$end_dt &
-        incoming$end_dt >= old$start_dt,
-      ,
-      drop = FALSE
-    ]
-    cuts <- cuts[, c("qualifier_type_id", "start_dt", "end_dt"), drop = FALSE]
-    if (source_update && old$no_source_update %in% TRUE) {
-      cuts <- cuts[0, , drop = FALSE]
-    }
-    if (!nrow(cuts)) {
-      replacements[[length(replacements) + 1L]] <- data.frame(
-        qualifier_id = old$qualifier_id,
-        timeseries_id = old$timeseries_id,
-        qualifier_type_id = old$qualifier_type_id,
-        start_dt = old$start_dt,
-        end_dt = old$end_dt,
-        no_source_update = old$no_source_update
-      )
-      next
-    }
-
-    kept <- qc_subtract_qualifier_ranges(old$start_dt, old$end_dt, cuts)
-    for (j in seq_len(nrow(kept))) {
-      replacements[[length(replacements) + 1L]] <- data.frame(
-        qualifier_id = if (j == 1L) old$qualifier_id else NA_integer_,
-        timeseries_id = old$timeseries_id,
-        qualifier_type_id = old$qualifier_type_id,
-        start_dt = kept$start_dt[j],
-        end_dt = kept$end_dt[j],
-        no_source_update = old$no_source_update
-      )
-    }
-  }
-  proposed_special <- if (length(replacements)) {
-    do.call(rbind, replacements)
-  } else {
-    current_special[0, , drop = FALSE]
-  }
-  reconcile_segment_changes(
-    con = con,
-    table_name = "continuous.qualifiers",
-    id_col = "qualifier_id",
-    value_col = "qualifier_type_id",
-    db_value_col = "qualifier_type_id",
-    existing_state = current_special,
-    proposed_state = proposed_special,
-    protection_col = "no_source_update",
-    source_update = source_update
+      annotation_db_timestamp(from),
+      annotation_db_timestamp(to)
+    )
   )
-  data
+}
+
+reconcile_qualifier_ranges <- function(
+  existing,
+  incoming,
+  placeholder_ids,
+  source_update,
+  sync_delete_ids = integer(),
+  replace_known_ids = integer()
+) {
+  old_known <- !existing$qualifier_type_id %in% placeholder_ids
+  new_known <- !incoming$qualifier_type_id %in% placeholder_ids
+  protected <- existing$no_source_update %in% TRUE & source_update
+  original_placeholders <- incoming[!new_known, ]
+  known <- incoming[new_known, ]
+  unknown <- clip_segments_around_protected(
+    original_placeholders,
+    rbind(existing[old_known | protected, ], known)
+  )
+  incoming <- rbind(known, unknown)
+
+  discarded <- existing$qualifier_id %in%
+    sync_delete_ids &
+    !existing$qualifier_type_id %in% incoming$qualifier_type_id
+  for (i in which(discarded & old_known)) {
+    discarded[i] <- !any(
+      original_placeholders$start_dt <= existing$end_dt[i] &
+        original_placeholders$end_dt >= existing$start_dt[i]
+    )
+  }
+  existing_parts <- existing[!discarded, ]
+
+  result <- lapply(
+    unique(c(existing_parts$qualifier_type_id, incoming$qualifier_type_id)),
+    function(type) {
+      stored <- existing_parts[existing_parts$qualifier_type_id == type, ]
+      proposed <- incoming[incoming$qualifier_type_id == type, ]
+      immutable <- stored$no_source_update %in% TRUE & source_update
+      if (type %in% placeholder_ids) {
+        # A known range can replace even a protected placeholder. Another
+        # placeholder can only replace an editable range of a different code.
+        protected_parts <- clip_segments_around_protected(
+          stored[immutable, ],
+          known,
+          "qualifier_id"
+        )
+        editable <- clip_segments_around_protected(
+          stored[!immutable, ],
+          rbind(known, unknown[unknown$qualifier_type_id != type, ]),
+          "qualifier_id"
+        )
+      } else {
+        protected_parts <- stored[immutable, ]
+        editable <- stored[!immutable, ]
+        if (type %in% replace_known_ids) {
+          editable <- clip_segments_around_protected(
+            editable,
+            known[known$qualifier_type_id != type, ],
+            "qualifier_id"
+          )
+        }
+        proposed <- clip_segments_around_protected(proposed, protected_parts)
+      }
+      rebuilt <- collapse_segments_with_split(
+        editable,
+        proposed,
+        "qualifier_type_id",
+        "qualifier_id",
+        if (nrow(proposed)) {
+          proposed$timeseries_id[1L]
+        } else {
+          stored$timeseries_id[1L]
+        },
+        protection_col = "no_source_update"
+      )
+      rbind(rebuilt[rebuilt$timeseries_id != -1, ], protected_parts)
+    }
+  )
+  proposed <- if (length(result)) do.call(rbind, result) else existing[0, ]
+  protected_unknown <- existing[protected & !old_known, ]
+  override_ids <- changed_annotation_ids(
+    protected_unknown,
+    proposed,
+    "qualifier_id",
+    "qualifier_type_id"
+  )
+  list(
+    segments = proposed,
+    delete_ids = union(
+      sync_delete_ids,
+      setdiff(existing$qualifier_id, proposed$qualifier_id)
+    ),
+    override_protected_ids = override_ids
+  )
 }
 
 #' @title Clip source-managed segments around protected intervals
@@ -583,185 +544,62 @@ reconcile_qualifier_placeholders <- function(
 #' @return Proposed segments that do not overlap protected intervals.
 #' @noRd
 #' @keywords internal
-clip_segments_around_protected <- function(segments, protected) {
-  if (nrow(segments) == 0 || nrow(protected) == 0) {
+clip_segments_around_protected <- function(segments, protected, id_col = NULL) {
+  if (!nrow(segments) || !nrow(protected)) {
     return(segments)
   }
 
-  segments$end_dt <- annotation_shift(segments$end_dt, 1L)
-  protected$end_dt <- annotation_shift(protected$end_dt, 1L)
-  result <- vector("list", nrow(segments))
-  result_count <- 0L
-  for (i in seq_len(nrow(segments))) {
-    pieces <- segments[i, , drop = FALSE]
-    for (j in seq_len(nrow(protected))) {
-      if (nrow(pieces) == 0 || protected$start_dt[j] >= protected$end_dt[j]) {
-        next
-      }
-      next_pieces <- vector("list", nrow(pieces) * 2L)
-      next_count <- 0L
-      for (k in seq_len(nrow(pieces))) {
-        piece <- pieces[k, , drop = FALSE]
-        overlaps <- piece$start_dt < protected$end_dt[j] &&
-          piece$end_dt > protected$start_dt[j]
-        if (!overlaps) {
-          next_count <- next_count + 1L
-          next_pieces[[next_count]] <- piece
-          next
-        }
-        if (piece$start_dt < protected$start_dt[j]) {
-          left <- piece
-          left$end_dt <- protected$start_dt[j]
-          next_count <- next_count + 1L
-          next_pieces[[next_count]] <- left
-        }
-        if (piece$end_dt > protected$end_dt[j]) {
-          right <- piece
-          right$start_dt <- protected$end_dt[j]
-          next_count <- next_count + 1L
-          next_pieces[[next_count]] <- right
-        }
-      }
-      pieces <- if (next_count == 0) {
-        pieces[FALSE, , drop = FALSE]
-      } else {
-        do.call(rbind, next_pieces[seq_len(next_count)])
-      }
-    }
-    if (nrow(pieces) > 0) {
-      result_count <- result_count + 1L
-      result[[result_count]] <- pieces
-    }
+  # Union the blockers once and use binary searches to locate the cuts for
+  # each segment. Closed endpoints are represented on the PostgreSQL grid.
+  order_cuts <- order(protected$start_dt, protected$end_dt)
+  cut_start <- round(as.numeric(protected$start_dt[order_cuts]) * 1e6)
+  cut_end <- cummax(round(as.numeric(protected$end_dt[order_cuts]) * 1e6))
+  new_cut <- c(TRUE, cut_start[-1L] > utils::head(cut_end, -1L) + 1)
+  cut_start <- cut_start[new_cut]
+  cut_end <- cut_end[c(new_cut[-1L], TRUE)]
+
+  starts <- round(as.numeric(segments$start_dt) * 1e6)
+  ends <- round(as.numeric(segments$end_dt) * 1e6)
+  first <- findInterval(starts, cut_end, left.open = TRUE) + 1L
+  last <- findInterval(ends, cut_start)
+  affected <- which(first <= last)
+  if (!length(affected)) {
+    return(segments)
   }
 
-  if (result_count == 0) {
-    return(segments[FALSE, , drop = FALSE])
-  }
-  result <- do.call(rbind, result[seq_len(result_count)])
-  result$end_dt <- annotation_shift(result$end_dt, -1L)
+  pieces <- lapply(affected, function(i) {
+    j <- seq.int(first[i], last[i])
+    from <- c(starts[i], cut_end[j] + 1)
+    to <- c(cut_start[j] - 1, ends[i])
+    # A cut reaching an infinite edge leaves no piece beyond that edge.
+    keep <- from <= to &
+      c(TRUE, cut_end[j] < ends[i]) &
+      c(cut_start[j] > starts[i], TRUE)
+    if (
+      any(keep & (c(FALSE, cut_end[j] == -Inf) | c(cut_start[j] == Inf, FALSE)))
+    ) {
+      stop("Cannot split an annotation at an open infinite endpoint.")
+    }
+    result <- segments[rep(i, sum(keep)), , drop = FALSE]
+    result$start_dt <- as.POSIXct(
+      from[keep] / 1e6,
+      origin = "1970-01-01",
+      tz = "UTC"
+    )
+    result$end_dt <- as.POSIXct(
+      to[keep] / 1e6,
+      origin = "1970-01-01",
+      tz = "UTC"
+    )
+    if (!is.null(id_col) && nrow(result) > 1L) {
+      result[[id_col]][-1L] <- NA_integer_
+    }
+    result
+  })
+  result <- do.call(rbind, c(list(segments[-affected, , drop = FALSE]), pieces))
+  result <- result[order(result$start_dt, result$end_dt), , drop = FALSE]
   rownames(result) <- NULL
   result
-}
-
-#' @title Merge overlapping segments with the same value
-#' @description
-#' Merge overlapping or touching segments that have the same value while
-#' preserving an existing segment ID where possible. Existing IDs made
-#' redundant by a merge are returned for deletion.
-#' @param segments A data.frame of proposed segments.
-#' @param value_col The name of the value column used to group segments.
-#' @param id_col The name of the segment ID column.
-#' @param protection_col Optional logical column that must also match before
-#' segments are merged.
-#' @return A list containing the merged `segments` and redundant `delete_ids`.
-#' @noRd
-#' @keywords internal
-merge_overlapping_same_value_segments <- function(
-  segments,
-  value_col,
-  id_col,
-  protection_col = NULL
-) {
-  if (nrow(segments) == 0) {
-    return(list(segments = segments, delete_ids = integer()))
-  }
-
-  delete_ids <- segments[
-    segments$timeseries_id == -1 & !is.na(segments[[id_col]]),
-    id_col
-  ]
-  segments <- segments[
-    segments$timeseries_id != -1,
-    ,
-    drop = FALSE
-  ]
-
-  if (nrow(segments) <= 1) {
-    return(list(
-      segments = segments,
-      delete_ids = unique(as.integer(delete_ids))
-    ))
-  }
-
-  if (!is.null(protection_col) && !(protection_col %in% names(segments))) {
-    segments[[protection_col]] <- FALSE
-  }
-  protection_values <- if (is.null(protection_col)) {
-    rep(FALSE, nrow(segments))
-  } else {
-    segments[[protection_col]]
-  }
-  order_args <- list(
-    segments[[value_col]],
-    protection_values,
-    segments$start_dt,
-    segments$end_dt,
-    is.na(segments[[id_col]])
-  )
-  segments <- segments[do.call(order, order_args), , drop = FALSE]
-  protection_values <- if (is.null(protection_col)) {
-    rep(FALSE, nrow(segments))
-  } else {
-    segments[[protection_col]]
-  }
-
-  merged <- vector("list", nrow(segments))
-  merged_count <- 0L
-
-  group_key <- interaction(
-    segments[[value_col]],
-    protection_values,
-    drop = TRUE,
-    lex.order = TRUE
-  )
-  for (group in unique(group_key)) {
-    value_segments <- segments[
-      group_key == group,
-      ,
-      drop = FALSE
-    ]
-    current <- value_segments[1, , drop = FALSE]
-
-    if (nrow(value_segments) > 1) {
-      for (i in 2:nrow(value_segments)) {
-        next_segment <- value_segments[i, , drop = FALSE]
-
-        if (next_segment$start_dt <= annotation_shift(current$end_dt, 1L)) {
-          current$end_dt <- max(current$end_dt, next_segment$end_dt)
-
-          current_id <- current[[id_col]][1]
-          next_id <- next_segment[[id_col]][1]
-          if (is.na(current_id) && !is.na(next_id)) {
-            current[[id_col]] <- next_id
-          } else if (
-            !is.na(current_id) &&
-              !is.na(next_id) &&
-              current_id != next_id
-          ) {
-            delete_ids <- c(delete_ids, next_id)
-          }
-        } else {
-          merged_count <- merged_count + 1L
-          merged[[merged_count]] <- current
-          current <- next_segment
-        }
-      }
-    }
-
-    merged_count <- merged_count + 1L
-    merged[[merged_count]] <- current
-  }
-
-  merged <- do.call(rbind, merged[seq_len(merged_count)])
-  rownames(merged) <- NULL
-
-  duplicate_ids <- duplicated(merged[[id_col]]) & !is.na(merged[[id_col]])
-  merged[[id_col]][duplicate_ids] <- NA
-
-  list(
-    segments = merged,
-    delete_ids = unique(as.integer(delete_ids))
-  )
 }
 
 #' @title Segment state key
@@ -868,6 +706,149 @@ get_sync_delete_ids <- function(
   ids[[1]]
 }
 
+adjust_exclusive_annotation <- function(
+  con,
+  timeseries_id,
+  data,
+  value_col,
+  delete,
+  source_update
+) {
+  table <- paste0(value_col, "s")
+  relation <- paste0("continuous.", table)
+  id_col <- paste0(value_col, "_id")
+  type_col <- paste0(value_col, "_type_id")
+  code_col <- paste0(value_col, "_type_code")
+  write_annotations(con, timeseries_id, table, function() {
+    if ("date" %in% names(data) && !"datetime" %in% names(data)) {
+      data$datetime <- as.POSIXct(data$date, tz = "UTC")
+    }
+    if (
+      !inherits(data$datetime, "POSIXct") || !nrow(data) || anyNA(data$datetime)
+    ) {
+      stop("Supply at least one valid POSIXct datetime.")
+    }
+    if (!value_col %in% names(data)) {
+      stop("Missing column '", value_col, "'.")
+    }
+    if (source_update) {
+      data$no_source_update <- FALSE
+    }
+    types <- DBI::dbGetQuery(
+      con,
+      sprintf(
+        "SELECT %s, %s FROM public.%s_types",
+        type_col,
+        code_col,
+        value_col
+      )
+    )
+    placeholder_ids <- types[[type_col]][types[[code_col]] %in% c("UNK", "UNS")]
+    data[[type_col]] <- annotation_type_ids(
+      data[[value_col]],
+      types[[type_col]],
+      types[[code_col]]
+    )
+    data <- annotation_prefer_input(data, type_col, placeholder_ids)
+    min_dt <- min(data$datetime)
+    window <- list(
+      timeseries_id,
+      annotation_db_timestamp(min_dt),
+      annotation_db_timestamp(max(data$datetime))
+    )
+    columns <- paste(
+      id_col,
+      "timeseries_id",
+      type_col,
+      "start_datetime AS start_dt, end_datetime AS end_dt, no_source_update",
+      sep = ", "
+    )
+    existing <- DBI::dbGetQuery(
+      con,
+      sprintf(
+        "WITH matched AS (
+         SELECT %s FROM %s WHERE timeseries_id = $1 AND start_datetime <= $3 AND end_datetime >= $2
+       ), latest AS (
+         SELECT %s FROM %s WHERE timeseries_id = $1 AND NOT EXISTS (SELECT FROM matched)
+         ORDER BY end_datetime DESC LIMIT 1
+       ) SELECT * FROM matched UNION ALL SELECT * FROM latest ORDER BY start_dt",
+        columns,
+        relation,
+        columns,
+        relation
+      ),
+      params = window
+    )
+    sync_delete_ids <- if (delete) {
+      get_sync_delete_ids(
+        con,
+        relation,
+        id_col,
+        timeseries_id,
+        min_dt,
+        protect_source_updates = source_update
+      )
+    } else {
+      integer()
+    }
+
+    incoming <- build_attribute_segments(data, type_col, id_col, timeseries_id)
+    old_known <- !existing[[type_col]] %in% placeholder_ids
+    new_known <- !incoming[[type_col]] %in% placeholder_ids
+    older_protected <- existing$no_source_update %in% TRUE & source_update
+    new_known_ranges <- clip_segments_around_protected(
+      incoming[new_known, ],
+      existing[older_protected & old_known, ]
+    )
+    new_placeholders <- clip_segments_around_protected(
+      incoming[!new_known, ],
+      existing[old_known | older_protected, ]
+    )
+    proposed <- collapse_segments_with_split(
+      existing[!older_protected, ],
+      rbind(new_known_ranges, new_placeholders),
+      type_col,
+      id_col,
+      timeseries_id,
+      bridge_latest_extension = !any(older_protected),
+      protection_col = "no_source_update"
+    )
+
+    protected_unknown <- existing[older_protected & !old_known, ]
+    retained_unknown <- clip_segments_around_protected(
+      protected_unknown,
+      new_known_ranges,
+      id_col
+    )
+    override_ids <- changed_annotation_ids(
+      protected_unknown,
+      retained_unknown,
+      id_col,
+      type_col
+    )
+    proposed <- rbind(
+      proposed,
+      existing[older_protected & old_known, ],
+      retained_unknown
+    )
+
+    reconcile_segment_changes(
+      con,
+      relation,
+      id_col,
+      type_col,
+      type_col,
+      existing,
+      proposed,
+      delete_ids = c(sync_delete_ids, override_ids),
+      protection_col = "no_source_update",
+      source_update = source_update,
+      override_protected_ids = override_ids,
+      placeholder_ids = placeholder_ids
+    )
+  })
+}
+
 #' @title Reconcile segment changes
 #' @description Reconcile the changes between the existing state and proposed state of segments by performing the necessary deletions, updates, and insertions in the database to align with the proposed state.
 #' @param con A connection to the database.
@@ -895,7 +876,9 @@ reconcile_segment_changes <- function(
   proposed_state,
   delete_ids = integer(),
   protection_col = NULL,
-  source_update = FALSE
+  source_update = FALSE,
+  override_protected_ids = integer(),
+  placeholder_ids = integer()
 ) {
   proposed_delete_ids <- proposed_state[
     proposed_state$timeseries_id == -1,
@@ -930,12 +913,22 @@ reconcile_segment_changes <- function(
     return(invisible(FALSE))
   }
 
-  if (length(delete_ids) > 0) {
-    protection_sql <- if (source_update && !is.null(protection_col)) {
-      paste0(" AND ", protection_col, " IS FALSE")
+  protection_sql <- ""
+  if (source_update && !is.null(protection_col)) {
+    protection_sql <- if (length(override_protected_ids)) {
+      sprintf(
+        " AND (%s IS FALSE OR (%s IN (%s) AND %s IN (%s)))",
+        protection_col,
+        id_col,
+        paste(as.integer(override_protected_ids), collapse = ", "),
+        db_value_col,
+        paste(as.integer(placeholder_ids), collapse = ", ")
+      )
     } else {
-      ""
+      paste0(" AND ", protection_col, " IS FALSE")
     }
+  }
+  if (length(delete_ids) > 0) {
     DBI::dbExecute(
       con,
       paste0(
@@ -981,11 +974,6 @@ reconcile_segment_changes <- function(
           proposed_row[[id_col]][1]
         )
       } else {
-        protection_sql <- if (source_update) {
-          paste0(" AND ", protection_col, " IS FALSE")
-        } else {
-          ""
-        }
         update_sql <- sprintf(
           "UPDATE %s SET %s = $1, start_datetime = $2, end_datetime = $3, %s = $4 WHERE %s = $5%s;",
           table_name,
@@ -1045,9 +1033,12 @@ reconcile_segment_changes <- function(
 #' @param data A data.frame with columns for 'datetime' and 'grade'. 'datetime' should be POSIXct and 'grade' should either character (in which case it must refer to entries in column 'grade_type_code' of table 'grade_types' or integer/numeric, in which case it must refer to column 'grade_type_id' of the same table.
 #' @param delete Logical. If TRUE, the function will delete grades which come entirely after the start of 'data'. This ensures synchronization with remote data stores and is called as TRUE from the 'synchronize' functions.
 #' @param source_update Logical. Set TRUE when `data` came from a source
-#' adapter or synchronization workflow. Existing intervals marked
-#' `no_source_update` are then immutable. Direct/manual calls leave this FALSE
-#' and may set `data$no_source_update` explicitly.
+#' adapter or synchronization workflow. Source protection is preserved where
+#' a known grade does not replace an `UNK` or `UNS` placeholder. Manual calls
+#' may set `data$no_source_update` explicitly.
+#' @details Known grades take precedence over `UNK` and `UNS` on shared
+#' timestamps. Covered portions of placeholders are removed, including when
+#' the placeholder is source-protected.
 #'
 #' @return Modifies the 'grades' table in the database.
 #' @export
@@ -1060,202 +1051,34 @@ adjust_grade <- function(
   delete = FALSE,
   source_update = FALSE
 ) {
-  active <- dbTransBegin(con) # returns TRUE if a transaction is not already in progress and was set up, otherwise commit will happen in the original calling function.
-
-  tryCatch(
-    {
-      # If a column 'date' and no column 'datetime' is present, rename 'date' to 'datetime' and convert to POSIXct
-      if ("date" %in% names(data) & !"datetime" %in% names(data)) {
-        data$datetime <- as.POSIXct(data$date, tz = "UTC")
-        data <- data[, !names(data) == "date"]
-      }
-      # Ensure that 'datetime' is POSIXct
-      if (!inherits(data$datetime[1], "POSIXct")) {
-        stop("Column 'datetime' must be of class POSIXct.")
-      }
-      if (!("no_source_update" %in% names(data))) {
-        data$no_source_update <- FALSE
-      }
-      data$no_source_update[is.na(data$no_source_update)] <- FALSE
-      if (source_update) {
-        data$no_source_update <- FALSE
-      }
-
-      grade_table <- DBI::dbGetQuery(
-        con,
-        "SELECT grade_type_id, grade_type_code FROM public.grade_types;"
-      )
-
-      unspecified_grade <- grade_table[
-        grade_table$grade_type_code == "UNS",
-        "grade_type_id"
-      ]
-      unknown_grade <- grade_table[
-        grade_table$grade_type_code == "UNK",
-        "grade_type_id"
-      ]
-      data$grade[is.na(data$grade)] <- unspecified_grade
-
-      # Check if 'grade' is character, if so match those characters to 'grade_type_code' in the 'grades' table
-      if (inherits(data$grade[1], "character")) {
-        data$grade <- grade_table$grade_type_id[match(
-          data$grade,
-          grade_table$grade_type_code
-        )]
-      }
-
-      data$grade <- as.integer(data$grade)
-
-      # Ensure that all grades left in the table match to a grade_type_id in the database, if not assign them to 'UNK' for unknown
-      data[
-        !data$grade %in% grade_table$grade_type_id,
-        "grade"
-      ] <- unknown_grade
-
-      min_datetime <- annotation_db_timestamp(min(data$datetime))
-      max_datetime <- annotation_db_timestamp(max(data$datetime))
-      sync_delete_ids <- integer()
-
-      if (delete) {
-        sync_delete_ids <- get_sync_delete_ids(
-          con,
-          "continuous.grades",
-          "grade_id",
-          timeseries_id,
-          min(data$datetime),
-          protect_source_updates = source_update
-        )
-      }
-
-      # Get the data where at least one of the following is true:
-      # has an end datetime within the range of the data
-      # has a start datetime within the range of the data
-      # has a start datetime before the range of the data and an end datetime after the range of the data
-      # This leaves out entries that are entirely before or after the range of the data.
-      exist <- DBI::dbGetQuery(
-        con,
-        sprintf(
-          "WITH matched AS (
-          SELECT grade_id, timeseries_id, grade_type_id, start_datetime AS start_dt, end_datetime AS end_dt,
-                 no_source_update
-            FROM continuous.grades
-          WHERE timeseries_id = %s
-            AND (
-              (end_datetime   BETWEEN '%s' AND '%s')
-            OR (start_datetime BETWEEN '%s' AND '%s')
-            OR (start_datetime <= '%s' AND end_datetime >= '%s')
-            )
-          ), fallback AS (
-              SELECT grade_id, timeseries_id, grade_type_id, start_datetime AS start_dt, end_datetime AS end_dt,
-                     no_source_update
-                FROM continuous.grades
-              WHERE timeseries_id = %s
-              ORDER BY end_datetime DESC
-              LIMIT 1
-          )
-          SELECT * FROM matched
-          UNION ALL
-          SELECT * FROM fallback
-          WHERE NOT EXISTS (SELECT 1 FROM matched)
-          ORDER BY start_dt ASC;",
-          timeseries_id,
-          min_datetime,
-          max_datetime,
-          min_datetime,
-          max_datetime,
-          min_datetime,
-          max_datetime,
-          timeseries_id
-        )
-      )
-      existing_state <- exist
-
-      if (nrow(exist) == 0) {
-        exist <- data.frame(
-          grade_id = NA,
-          timeseries_id = timeseries_id,
-          grade_type_id = data$grade[1],
-          start_dt = data$datetime[1],
-          end_dt = data$datetime[1],
-          no_source_update = FALSE
-        )
-      }
-      new_segments <- build_attribute_segments(
-        data,
-        value_col = "grade",
-        id_col = "grade_id",
-        timeseries_id = timeseries_id
-      )
-      names(new_segments)[names(new_segments) == "grade"] <- "grade_type_id"
-      if (source_update) {
-        new_segments <- clip_segments_around_protected(
-          new_segments,
-          exist[exist$no_source_update, , drop = FALSE]
-        )
-      }
-
-      exist <- collapse_segments_with_split(
-        exist = exist,
-        new_segments = new_segments,
-        value_col = "grade_type_id",
-        id_col = "grade_id",
-        timeseries_id = timeseries_id,
-        bridge_latest_extension = TRUE,
-        protection_col = "no_source_update"
-      )
-
-      # Now commit the changes to the database
-      commit_fx <- function(con, exist, existing_state, sync_delete_ids) {
-        reconcile_segment_changes(
-          con = con,
-          table_name = "continuous.grades",
-          id_col = "grade_id",
-          value_col = "grade_type_id",
-          db_value_col = "grade_type_id",
-          existing_state = existing_state,
-          proposed_state = exist,
-          delete_ids = sync_delete_ids,
-          protection_col = "no_source_update",
-          source_update = source_update
-        )
-      }
-
-      commit_fx(con, exist, existing_state, sync_delete_ids)
-
-      if (active) {
-        DBI::dbExecute(con, "COMMIT;")
-      }
-    },
-    error = function(e) {
-      if (active) {
-        DBI::dbExecute(con, "ROLLBACK;")
-      }
-      warning(
-        "adjust_grade: Failed to commit changes to the database with error ",
-        e$message
-      )
-    }
+  adjust_exclusive_annotation(
+    con,
+    timeseries_id,
+    data,
+    "grade",
+    delete,
+    source_update
   )
-} # End of adjust_grade function
+}
 
 
 #' Adjust the qualifier of a timeseries in the database
 #'
 #' @param con A connection to the database with write privileges to the 'qualifiers' and 'measurements_continuous' tables.
 #' @param timeseries_id The target timeseries_id
-#' @param data A data.frame with columns for 'datetime' and 'qualifier'. 'datetime' should be POSIXct and 'qualifier' should either character (in which case it must refer to entries in column 'qualifier_type_code' of table 'qualifiers' or integer/numeric, in which case it must refer to column 'qualifier_type_id' of the same table.
+#' @param data A data.frame with POSIXct `datetime` and `qualifier` codes or
+#'   IDs. Multiple qualifiers at one timestamp can be comma-separated.
 #' @param delete Logical. If TRUE, the function will delete qualifiers which come entirely after the start of 'data'. This ensures synchronization with remote data stores and is called as TRUE from the 'synchronize' functions.
 #' @param source_update Logical. Set TRUE when `data` came from a source
-#' adapter or synchronization workflow. Existing intervals marked
-#' `no_source_update` are then immutable. Direct/manual calls leave this FALSE
-#' and may set `data$no_source_update` explicitly.
+#' adapter or synchronization workflow. Source protection is preserved where
+#' a known qualifier does not replace an `UNK` or `UNS` placeholder. Manual
+#' calls may set `data$no_source_update` explicitly.
 #'
 #' @details
 #' `UNK` and `UNS` are placeholders and cannot overlap another qualifier.
-#' Incoming placeholder values are skipped where a specific qualifier already
-#' exists. Incoming specific values replace overlapping editable placeholders;
-#' source updates preserve protected placeholder ranges. Different specific
-#' qualifier types may still overlap.
+#' Known qualifiers take precedence over placeholders, including protected
+#' placeholders. Uncovered portions retain the placeholder's protection flag.
+#' Different known qualifier types can overlap.
 #'
 #' @return Modifies the 'qualifiers' table in the database.
 #' @export
@@ -1267,364 +1090,145 @@ adjust_qualifier <- function(
   delete = FALSE,
   source_update = FALSE
 ) {
-  active <- dbTransBegin(con) # returns TRUE if a transaction is not already in progress and was set up, otherwise commit will happen in the original calling function.
-
-  tryCatch(
-    {
-      # If a column 'date' and no column 'datetime' is present, rename 'date' to 'datetime' and convert to POSIXct
-      if ("date" %in% names(data) & !"datetime" %in% names(data)) {
-        data$datetime <- as.POSIXct(data$date, tz = "UTC")
-        data <- data[, !names(data) == "date"]
-      }
-      # Ensure that 'datetime' is POSIXct
-      if (!inherits(data$datetime[1], "POSIXct")) {
-        stop("Column 'datetime' must be of class POSIXct.")
-      }
-      if (!("no_source_update" %in% names(data))) {
-        data$no_source_update <- FALSE
-      }
-      data$no_source_update[is.na(data$no_source_update)] <- FALSE
-      if (source_update) {
-        data$no_source_update <- FALSE
-      }
-
-      qualifier_table <- DBI::dbGetQuery(
-        con,
-        "SELECT qualifier_type_id, qualifier_type_code FROM public.qualifier_types;"
-      )
-
-      unspecified_qualifier <- qualifier_table[
-        qualifier_table$qualifier_type_code == "UNS",
-        "qualifier_type_id"
-      ]
-      unknown_qualifier <- qualifier_table[
-        qualifier_table$qualifier_type_code == "UNK",
-        "qualifier_type_id"
-      ]
-
-      data$qualifier[is.na(data$qualifier)] <- unspecified_qualifier
-
-      # Split the 'qualifier' column into separate rows if it contains multiple values separated by commas
-
-      data$qualifier <- as.character(data$qualifier)
-
-      data <- data %>%
-        dplyr::mutate(
-          qualifier = strsplit(.data$qualifier, "\\s*,\\s*"),
-          rank = lapply(.data$qualifier, seq_along)
-        )
-      data <- data.frame(
-        datetime = rep(data$datetime, lengths(data$qualifier)),
-        qualifier = unlist(data$qualifier),
-        rank = unlist(data$rank),
-        no_source_update = rep(
-          data$no_source_update,
-          lengths(data$qualifier)
-        ),
-        stringsAsFactors = FALSE
-      )
-
-      # Check if 'qualifier' column is now composed of numbers or strings
-      if (!grepl("^[0-9]", data$qualifier[1])) {
-        # If it's a string, match it to the database numeric
-        data$qualifier <- qualifier_table$qualifier_type_id[match(
-          data$qualifier,
-          qualifier_table$qualifier_type_code
-        )]
-      }
-
-      data$qualifier <- as.integer(data$qualifier)
-
-      data[
-        !data$qualifier %in% qualifier_table$qualifier_type_id,
-        "qualifier"
-      ] <- unknown_qualifier
-
-      data <- reconcile_qualifier_placeholders(
-        con = con,
-        timeseries_id = timeseries_id,
-        data = data,
-        special_type_ids = qualifier_table$qualifier_type_id[
-          qualifier_table$qualifier_type_code %in% c("UNK", "UNS")
-        ],
-        source_update = source_update
-      )
-      if (!nrow(data)) {
-        if (active) {
-          DBI::dbExecute(con, "COMMIT;")
-        }
-        return(invisible(NULL))
-      }
-
-      # Break 'data' into a data.frame for each unique 'rank'
-      datalist <- split(data, data$rank)
-      sync_delete_ids <- integer()
-
-      if (delete) {
-        sync_delete_ids <- get_sync_delete_ids(
-          con,
-          "continuous.qualifiers",
-          "qualifier_id",
-          timeseries_id,
-          min(data$datetime),
-          protect_source_updates = source_update
-        )
-      }
-
-      existing_state_all <- data.frame(
-        qualifier_id = integer(),
-        timeseries_id = integer(),
-        qualifier_type_id = integer(),
-        start_dt = as.POSIXct(character(), tz = "UTC"),
-        end_dt = as.POSIXct(character(), tz = "UTC"),
-        no_source_update = logical()
-      )
-      proposed_state_all <- existing_state_all
-
-      # Work on each table in the list
-      for (tbl in names(datalist)) {
-        data <- datalist[[tbl]]
-
-        min_datetime <- annotation_db_timestamp(min(data$datetime))
-        max_datetime <- annotation_db_timestamp(max(data$datetime))
-
-        # Get the data where at least one of the following is true:
-        # has an end datetime within the range of the data
-        # has a start datetime within the range of the data
-        # has a start datetime before the range of the data and an end datetime after the range of the data
-        # This leaves out entries that are entirely before or after the range of the data.
-        exist <- DBI::dbGetQuery(
-          con,
-          sprintf(
-            "WITH matched AS (
-    SELECT qualifier_id, timeseries_id, qualifier_type_id, start_datetime AS start_dt, end_datetime AS end_dt,
-           no_source_update
-      FROM continuous.qualifiers
-     WHERE timeseries_id = %s
-       AND (
-         (end_datetime   BETWEEN '%s' AND '%s')
-      OR (start_datetime BETWEEN '%s' AND '%s')
-      OR (start_datetime <= '%s' AND end_datetime >= '%s')
-       )
-       AND qualifier_type_id = %s
-    ), fallback AS (
-        SELECT qualifier_id, timeseries_id, qualifier_type_id, start_datetime AS start_dt, end_datetime AS end_dt,
-               no_source_update
-          FROM continuous.qualifiers
-         WHERE timeseries_id = %s
-           AND qualifier_type_id = %s
-         ORDER BY end_datetime DESC
-         LIMIT 1
-    )
-    SELECT * FROM matched
-    UNION ALL
-    SELECT * FROM fallback
-     WHERE NOT EXISTS (SELECT 1 FROM matched)
-    ORDER BY start_dt ASC;",
-            timeseries_id,
-            min_datetime,
-            max_datetime,
-            min_datetime,
-            max_datetime,
-            min_datetime,
-            max_datetime,
-            data$qualifier[1],
-            timeseries_id,
-            data$qualifier[1]
-          )
-        )
-        existing_state_all <- rbind(existing_state_all, exist)
-
-        if (nrow(exist) == 0) {
-          exist <- data.frame(
-            qualifier_id = NA,
-            timeseries_id = timeseries_id,
-            qualifier_type_id = data$qualifier[1],
-            start_dt = data$datetime[1],
-            end_dt = data$datetime[1],
-            no_source_update = FALSE
-          )
-        }
-        new_segments <- build_attribute_segments(
-          data,
-          value_col = "qualifier",
-          id_col = "qualifier_id",
-          timeseries_id = timeseries_id
-        )
-        names(new_segments)[
-          names(new_segments) == "qualifier"
-        ] <- "qualifier_type_id"
-        if (source_update) {
-          new_segments <- clip_segments_around_protected(
-            new_segments,
-            exist[exist$no_source_update, , drop = FALSE]
-          )
-        }
-
-        exist <- collapse_segments_with_split(
-          exist = exist,
-          new_segments = new_segments,
-          value_col = "qualifier_type_id",
-          id_col = "qualifier_id",
-          timeseries_id = timeseries_id,
-          bridge_latest_extension = TRUE,
-          protection_col = "no_source_update"
-        )
-
-        proposed_state_all <- rbind(proposed_state_all, exist)
-      } # End of for loop iterating on tables
-
-      if (nrow(existing_state_all) > 0) {
-        existing_state_all <- existing_state_all[
-          !duplicated(existing_state_all$qualifier_id),
-          ,
-          drop = FALSE
-        ]
-      }
-
-      proposed_types <- unique(proposed_state_all$qualifier_type_id[
-        proposed_state_all$timeseries_id != -1
-      ])
-      missing_existing_types <- setdiff(
-        proposed_types,
-        unique(existing_state_all$qualifier_type_id)
-      )
-
-      if (length(missing_existing_types) > 0) {
-        missing_existing <- DBI::dbGetQuery(
-          con,
-          paste0(
-            "SELECT qualifier_id, timeseries_id, qualifier_type_id,
-                    start_datetime AS start_dt, end_datetime AS end_dt, no_source_update
-               FROM continuous.qualifiers
-              WHERE timeseries_id = $1
-                AND qualifier_type_id IN (",
-            paste(as.integer(missing_existing_types), collapse = ", "),
-            ")
-              ORDER BY qualifier_type_id, start_dt, end_dt;"
-          ),
-          params = list(timeseries_id)
-        )
-
-        if (nrow(missing_existing) > 0) {
-          overlaps_proposal <- vapply(
-            seq_len(nrow(missing_existing)),
-            function(i) {
-              any(
-                proposed_state_all$timeseries_id != -1 &
-                  proposed_state_all$qualifier_type_id ==
-                    missing_existing$qualifier_type_id[i] &
-                  proposed_state_all$start_dt <= missing_existing$end_dt[i] &
-                  proposed_state_all$end_dt >= missing_existing$start_dt[i]
-              )
-            },
-            logical(1)
-          )
-          missing_existing <- missing_existing[
-            overlaps_proposal,
-            ,
-            drop = FALSE
-          ]
-
-          existing_state_all <- rbind(
-            existing_state_all,
-            missing_existing
-          )
-          proposed_state_all <- rbind(
-            proposed_state_all,
-            missing_existing
-          )
-        }
-      }
-
-      merged_qualifiers <- merge_overlapping_same_value_segments(
-        segments = proposed_state_all,
-        value_col = "qualifier_type_id",
-        id_col = "qualifier_id",
-        protection_col = "no_source_update"
-      )
-      proposed_state_all <- merged_qualifiers$segments
-      sync_delete_ids <- unique(c(
-        sync_delete_ids,
-        merged_qualifiers$delete_ids
-      ))
-
-      # Prefer the ID of an exact existing interval. The rank-based rebuild can
-      # otherwise attach a later interval's ID to an earlier interval, causing
-      # needless delete/insert churn on every synchronization.
-      if (
-        nrow(existing_state_all) > 0 &&
-          nrow(proposed_state_all) > 0
-      ) {
-        proposed_ids <- proposed_state_all$qualifier_id
-        aligned_ids <- rep(NA_integer_, nrow(proposed_state_all))
-        used_ids <- integer()
-
-        for (i in seq_len(nrow(proposed_state_all))) {
-          exact_match <- which(
-            existing_state_all$qualifier_type_id ==
-              proposed_state_all$qualifier_type_id[i] &
-              existing_state_all$start_dt == proposed_state_all$start_dt[i] &
-              existing_state_all$end_dt == proposed_state_all$end_dt[i] &
-              existing_state_all$no_source_update ==
-                proposed_state_all$no_source_update[i] &
-              !(existing_state_all$qualifier_id %in% used_ids)
-          )
-          if (length(exact_match) > 0) {
-            aligned_ids[i] <- existing_state_all$qualifier_id[exact_match[1]]
-            used_ids <- c(used_ids, aligned_ids[i])
-          }
-        }
-
-        for (i in which(is.na(aligned_ids))) {
-          candidate_id <- proposed_ids[i]
-          if (
-            !is.na(candidate_id) &&
-              !(candidate_id %in% used_ids) &&
-              any(
-                existing_state_all$qualifier_id == candidate_id &
-                  existing_state_all$qualifier_type_id ==
-                    proposed_state_all$qualifier_type_id[i] &
-                  existing_state_all$no_source_update ==
-                    proposed_state_all$no_source_update[i]
-              )
-          ) {
-            aligned_ids[i] <- candidate_id
-            used_ids <- c(used_ids, candidate_id)
-          }
-        }
-
-        proposed_state_all$qualifier_id <- aligned_ids
-      }
-
-      reconcile_segment_changes(
-        con = con,
-        table_name = "continuous.qualifiers",
-        id_col = "qualifier_id",
-        value_col = "qualifier_type_id",
-        db_value_col = "qualifier_type_id",
-        existing_state = existing_state_all,
-        proposed_state = proposed_state_all,
-        delete_ids = sync_delete_ids,
-        protection_col = "no_source_update",
-        source_update = source_update
-      )
-
-      if (active) {
-        DBI::dbExecute(con, "COMMIT;")
-      }
-    },
-    error = function(e) {
-      if (active) {
-        DBI::dbExecute(con, "ROLLBACK;")
-      }
-      warning(
-        "adjust_qualifier: Failed to commit changes to the database with error ",
-        e$message
-      )
+  write_annotations(con, timeseries_id, "qualifiers", function() {
+    if ("date" %in% names(data) && !"datetime" %in% names(data)) {
+      data$datetime <- as.POSIXct(data$date, tz = "UTC")
     }
-  )
-} # End of adjust_qualifier function
+    if (
+      !inherits(data$datetime, "POSIXct") || !nrow(data) || anyNA(data$datetime)
+    ) {
+      stop("Supply at least one valid POSIXct datetime.")
+    }
+    if (!"qualifier" %in% names(data)) {
+      stop("Missing column 'qualifier'.")
+    }
+    if (source_update || !"no_source_update" %in% names(data)) {
+      data$no_source_update <- FALSE
+    }
+    types <- DBI::dbGetQuery(
+      con,
+      "SELECT qualifier_type_id, qualifier_type_code FROM public.qualifier_types"
+    )
+    placeholder_ids <- types$qualifier_type_id[
+      types$qualifier_type_code %in% c("UNK", "UNS")
+    ]
+    tokens <- strsplit(as.character(data$qualifier), "\\s*,\\s*")
+    tokens[lengths(tokens) == 0L] <- list(NA_character_)
+    data <- data.frame(
+      datetime = rep(data$datetime, lengths(tokens)),
+      qualifier_type_id = annotation_type_ids(
+        unlist(tokens),
+        types$qualifier_type_id,
+        types$qualifier_type_code
+      ),
+      rank = sequence(lengths(tokens)),
+      no_source_update = rep(data$no_source_update, lengths(tokens))
+    )
+    data <- annotation_prefer_input(
+      data,
+      "qualifier_type_id",
+      placeholder_ids,
+      qualifiers = TRUE
+    )
+    min_dt <- min(data$datetime)
+    max_dt <- max(data$datetime)
+    existing <- read_qualifier_ranges(con, timeseries_id, min_dt, max_dt)
+    by_rank <- split(data, data$rank)
+    incoming <- do.call(
+      rbind,
+      lapply(
+        by_rank,
+        build_attribute_segments,
+        value_col = "qualifier_type_id",
+        id_col = "qualifier_id",
+        timeseries_id = timeseries_id
+      )
+    )
+
+    # Extend the previous run of the same type only when the seam has no
+    # incompatible coverage. Include its row in reconciliation to retain its ID.
+    bridge_types <- setdiff(
+      vapply(by_rank, function(rows) rows$qualifier_type_id[1L], integer(1)),
+      existing$qualifier_type_id
+    )
+    if (length(bridge_types)) {
+      previous <- DBI::dbGetQuery(
+        con,
+        "SELECT DISTINCT ON (qualifier_type_id)
+                qualifier_id, timeseries_id, qualifier_type_id, no_source_update,
+                start_datetime AS start_dt, end_datetime AS end_dt
+           FROM continuous.qualifiers
+          WHERE timeseries_id = $1 AND qualifier_type_id = ANY($2::int[]) AND end_datetime < $3
+          ORDER BY qualifier_type_id, end_datetime DESC, qualifier_id",
+        params = list(
+          timeseries_id,
+          qc_pg_int_array(bridge_types),
+          annotation_db_timestamp(min_dt)
+        )
+      )
+      for (i in seq_len(nrow(previous))) {
+        prior <- previous[i, ]
+        same <- which(incoming$qualifier_type_id == prior$qualifier_type_id)
+        j <- same[which.min(incoming$start_dt[same])]
+        if (incoming$no_source_update[j] != prior$no_source_update) {
+          next
+        }
+        from <- annotation_shift(prior$end_dt, 1L)
+        to <- annotation_shift(incoming$start_dt[j], -1L)
+        if (from <= to) {
+          seam <- rbind(
+            read_qualifier_ranges(con, timeseries_id, from, to),
+            incoming
+          )
+          different <- seam$qualifier_type_id != prior$qualifier_type_id
+          incompatible <- different &
+            (seam$qualifier_type_id %in%
+              placeholder_ids |
+              prior$qualifier_type_id %in% placeholder_ids)
+          if (any(incompatible & seam$start_dt <= to & seam$end_dt >= from)) {
+            next
+          }
+        }
+        incoming$start_dt[j] <- from
+        existing <- rbind(existing, prior)
+      }
+    }
+
+    sync_delete_ids <- if (delete) {
+      get_sync_delete_ids(
+        con,
+        "continuous.qualifiers",
+        "qualifier_id",
+        timeseries_id,
+        min_dt,
+        protect_source_updates = source_update
+      )
+    } else {
+      integer()
+    }
+    plan <- reconcile_qualifier_ranges(
+      existing,
+      incoming,
+      placeholder_ids,
+      source_update,
+      sync_delete_ids
+    )
+    reconcile_segment_changes(
+      con,
+      "continuous.qualifiers",
+      "qualifier_id",
+      "qualifier_type_id",
+      "qualifier_type_id",
+      existing,
+      plan$segments,
+      delete_ids = plan$delete_ids,
+      protection_col = "no_source_update",
+      source_update = source_update,
+      override_protected_ids = plan$override_protected_ids,
+      placeholder_ids = placeholder_ids
+    )
+  })
+}
 
 
 #' Adjust the approval of a timeseries in the database
@@ -1634,9 +1238,12 @@ adjust_qualifier <- function(
 #' @param data A data.frame with columns for 'datetime' and 'approval'. 'datetime' should be POSIXct and 'approval' should either character (in which case it must refer to entries in column 'approval_type_code' of table 'approval_types' or integer/numeric, in which case it must refer to column 'approval_type_id' of the same table.
 #' @param delete Logical. If TRUE, the function will delete approvals which come entirely after the start of 'data'. This ensures synchronization with remote data stores and is called as TRUE from the 'synchronize' functions.
 #' @param source_update Logical. Set TRUE when `data` came from a source
-#' adapter or synchronization workflow. Existing intervals marked
-#' `no_source_update` are then immutable. Direct/manual calls leave this FALSE
-#' and may set `data$no_source_update` explicitly.
+#' adapter or synchronization workflow. Source protection is preserved where
+#' a known approval does not replace an `UNK` or `UNS` placeholder. Manual
+#' calls may set `data$no_source_update` explicitly.
+#' @details Known approvals take precedence over `UNK` and `UNS` on shared
+#' timestamps. Covered portions of placeholders are removed, including when
+#' the placeholder is source-protected.
 #'
 #' @return Modifies the 'approvals' table in the database.
 #' @export
@@ -1648,186 +1255,15 @@ adjust_approval <- function(
   delete = FALSE,
   source_update = FALSE
 ) {
-  active <- dbTransBegin(con) # returns TRUE if a transaction is not already in progress and was set up, otherwise commit will happen in the original calling function.
-
-  tryCatch(
-    {
-      # If a column 'date' and no column 'datetime' is present, rename 'date' to 'datetime' and convert to POSIXct
-      if ("date" %in% names(data) & !"datetime" %in% names(data)) {
-        data$datetime <- as.POSIXct(data$date, tz = "UTC")
-        data <- data[, !names(data) == "date"]
-      }
-      # Ensure that 'datetime' is POSIXct
-      if (!inherits(data$datetime[1], "POSIXct")) {
-        stop("Column 'datetime' must be of class POSIXct.")
-      }
-      if (!("no_source_update" %in% names(data))) {
-        data$no_source_update <- FALSE
-      }
-      data$no_source_update[is.na(data$no_source_update)] <- FALSE
-      if (source_update) {
-        data$no_source_update <- FALSE
-      }
-
-      approval_table <- DBI::dbGetQuery(
-        con,
-        "SELECT approval_type_id, approval_type_code FROM public.approval_types;"
-      )
-
-      unspecified_approval <- approval_table[
-        approval_table$approval_type_code == "UNS",
-        "approval_type_id"
-      ]
-      unknown_approval <- approval_table[
-        approval_table$approval_type_code == "UNK",
-        "approval_type_id"
-      ]
-      data$approval[is.na(data$approval)] <- unspecified_approval
-
-      # Check if 'approval' is character, if so match those characters to 'approval_type_code' in the 'approvals' table
-      if (inherits(data$approval[1], "character")) {
-        data$approval <- approval_table$approval_type_id[match(
-          data$approval,
-          approval_table$approval_type_code
-        )]
-      }
-
-      data$approval <- as.integer(data$approval)
-
-      # Ensure that all approvals left in the table match to an approval_type_id in the database, if not assign them to 'UNK' for unknown
-      data[
-        !data$approval %in% approval_table$approval_type_id,
-        "approval"
-      ] <- unknown_approval
-
-      min_datetime <- annotation_db_timestamp(min(data$datetime))
-      max_datetime <- annotation_db_timestamp(max(data$datetime))
-      sync_delete_ids <- integer()
-
-      if (delete) {
-        sync_delete_ids <- get_sync_delete_ids(
-          con,
-          "continuous.approvals",
-          "approval_id",
-          timeseries_id,
-          min(data$datetime),
-          protect_source_updates = source_update
-        )
-      }
-
-      # Get the data where at least one of the following is true:
-      # has an end datetime within the range of the data
-      # has a start datetime within the range of the data
-      # has a start datetime before the range of the data and an end datetime after the range of the data
-      # This leaves out entries that are entirely before or after the range of the data.
-      exist <- DBI::dbGetQuery(
-        con,
-        sprintf(
-          "WITH matched AS (
-    SELECT approval_id, timeseries_id, approval_type_id, start_datetime AS start_dt, end_datetime AS end_dt,
-           no_source_update
-      FROM continuous.approvals
-     WHERE timeseries_id = %s
-       AND (
-         (end_datetime   BETWEEN '%s' AND '%s')
-      OR (start_datetime BETWEEN '%s' AND '%s')
-      OR (start_datetime <= '%s' AND end_datetime >= '%s')
-       )
-    ), fallback AS (
-        SELECT approval_id, timeseries_id, approval_type_id, start_datetime AS start_dt, end_datetime AS end_dt,
-               no_source_update
-          FROM continuous.approvals
-         WHERE timeseries_id = %s
-         ORDER BY end_datetime DESC
-         LIMIT 1
-    )
-    SELECT * FROM matched
-    UNION ALL
-    SELECT * FROM fallback
-     WHERE NOT EXISTS (SELECT 1 FROM matched)
-    ORDER BY start_dt ASC;",
-          timeseries_id,
-          min_datetime,
-          max_datetime,
-          min_datetime,
-          max_datetime,
-          min_datetime,
-          max_datetime,
-          timeseries_id
-        )
-      )
-      existing_state <- exist
-
-      if (nrow(exist) == 0) {
-        exist <- data.frame(
-          approval_id = NA,
-          timeseries_id = timeseries_id,
-          approval_type_id = data$approval[1],
-          start_dt = data$datetime[1],
-          end_dt = data$datetime[1],
-          no_source_update = FALSE
-        )
-      }
-
-      new_segments <- build_attribute_segments(
-        data,
-        value_col = "approval",
-        id_col = "approval_id",
-        timeseries_id = timeseries_id
-      )
-      names(new_segments)[
-        names(new_segments) == "approval"
-      ] <- "approval_type_id"
-      if (source_update) {
-        new_segments <- clip_segments_around_protected(
-          new_segments,
-          exist[exist$no_source_update, , drop = FALSE]
-        )
-      }
-
-      exist <- collapse_segments_with_split(
-        exist = exist,
-        new_segments = new_segments,
-        value_col = "approval_type_id",
-        id_col = "approval_id",
-        timeseries_id = timeseries_id,
-        bridge_latest_extension = TRUE,
-        protection_col = "no_source_update"
-      )
-
-      # Now commit the changes to the database
-      commit_fx <- function(con, exist, existing_state, sync_delete_ids) {
-        reconcile_segment_changes(
-          con = con,
-          table_name = "continuous.approvals",
-          id_col = "approval_id",
-          value_col = "approval_type_id",
-          db_value_col = "approval_type_id",
-          existing_state = existing_state,
-          proposed_state = exist,
-          delete_ids = sync_delete_ids,
-          protection_col = "no_source_update",
-          source_update = source_update
-        )
-      }
-
-      commit_fx(con, exist, existing_state, sync_delete_ids)
-
-      if (active) {
-        DBI::dbExecute(con, "COMMIT;")
-      }
-    },
-    error = function(e) {
-      if (active) {
-        DBI::dbExecute(con, "ROLLBACK;")
-      }
-      warning(
-        "adjust_approval: Failed to commit changes to the database with error ",
-        e$message
-      )
-    }
+  adjust_exclusive_annotation(
+    con,
+    timeseries_id,
+    data,
+    "approval",
+    delete,
+    source_update
   )
-} # End of adjust_approval function
+}
 
 
 #' Adjust time-ranged notes for a timeseries

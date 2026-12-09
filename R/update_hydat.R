@@ -413,6 +413,9 @@ update_hydat <- function(
       as.integer(offset) * 3600
 
     active <- dbTransBegin(con)
+    if (!active) {
+      DBI::dbExecute(con, "SAVEPOINT update_hydat_continuous")
+    }
     ok <- FALSE
     tryCatch(
       {
@@ -483,13 +486,15 @@ update_hydat <- function(
         )
         ok <- deleted > 0 || nrow(to_write) > 0
 
-        if (active) {
-          DBI::dbExecute(con, "COMMIT;")
-        }
+        validate_annotation_overlaps(con, c("grades", "approvals", "qualifiers", "owners", "contributors"))
+        DBI::dbExecute(con, if (active) "COMMIT" else "RELEASE SAVEPOINT update_hydat_continuous")
       },
       error = function(e) {
         if (active) {
           DBI::dbExecute(con, "ROLLBACK;")
+        } else {
+          DBI::dbExecute(con, "ROLLBACK TO SAVEPOINT update_hydat_continuous")
+          DBI::dbExecute(con, "RELEASE SAVEPOINT update_hydat_continuous")
         }
         stop(e)
       }

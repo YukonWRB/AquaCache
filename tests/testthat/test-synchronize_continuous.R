@@ -114,7 +114,7 @@ test_that("synchronize_continuous records sequential failures instead of leaving
   local_mocked_bindings(
     advisory_lock_acquire = function(...) TRUE,
     advisory_lock_release = function(...) TRUE,
-    downloadRWIS = function(start_datetime, con, ...) {
+    downloadRWIS = function(start_datetime, con, username = NULL, password = NULL, ...) {
       warning("simulated synchronize warning")
       data.frame(
         datetime = as.POSIXct("2026-01-01 00:00:00", tz = "UTC"),
@@ -169,7 +169,7 @@ test_that("synchronize_continuous handles a single parallel result without simpl
     AquaConnect = function(...) structure(list(), class = "mock_con"),
     advisory_lock_acquire = function(...) TRUE,
     advisory_lock_release = function(...) TRUE,
-    downloadRWIS = function(start_datetime, con, ...) {
+    downloadRWIS = function(start_datetime, con, username = NULL, password = NULL, ...) {
       warning("simulated synchronize warning")
       data.frame(
         datetime = as.POSIXct("2026-01-01 00:00:00", tz = "UTC"),
@@ -569,7 +569,7 @@ test_that("fully protected measurements retain values but not metadata locks", {
     advisory_lock_acquire = function(...) TRUE,
     advisory_lock_release = function(...) TRUE,
     dbTransBegin = function(...) TRUE,
-    downloadRWIS = function(...) {
+    downloadRWIS = function(username = NULL, password = NULL, ...) {
       data.frame(
         datetime = observation_time,
         value = 99,

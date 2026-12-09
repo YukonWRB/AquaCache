@@ -18,7 +18,12 @@ timeseriesClient <- methods::setRefClass(
       prefix <- "http://"
       if (startsWith(hostname, "http://") || startsWith(hostname, "https://")) {
         url <- httr::parse_url(hostname)
-        hostname <- paste0(url$scheme, "://", url$hostname)
+        hostname <- paste0(
+          url$scheme,
+          "://",
+          url$hostname,
+          if (!is.null(url$port)) paste0(":", url$port)
+        )
         prefix <- ""
       }
       # Grab the version of the AQTS server

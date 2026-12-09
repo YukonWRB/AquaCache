@@ -15,7 +15,9 @@
 #'   `"total_precip"` remain supported for compatibility.
 #' @param start_datetime Specify as class Date, POSIXct OR as character string which can be interpreted as POSIXct. If character, UTC offset of 0 will be assigned, otherwise conversion to UTC 0 will be performed on POSIXct class input. If date, time will default to 00:00 to capture whole day.
 #' @param end_datetime Specify as class Date, POSIXct OR as character string which can be interpreted as POSIXct. If character, UTC offset of 0 will be assigned, otherwise conversion to UTC 0 will be performed on POSIXct class input. If Date, time will default to 23:59:59 to capture whole day.
-#' @param interval One of `"hour"`, `"day"`, or `"month"`.
+#' @param interval One of `"hour"`, `"day"`, or `"month"`. Monthly
+#'   observations are timestamped at the end of their calendar month, expressed
+#'   as midnight UTC on the first day of the following month.
 #' @param con A connection to the aquacache database, necessary to allow for the mapping of Aquarius approvals, grades, and qualifiers to the database. If left NULL connection will be made and closed automatically.
 #'
 #' @return A data.frame of hydrometric data, with datetimes in UTC-0.
@@ -99,9 +101,13 @@ downloadECCCwx <- function(
   if (is.null(dl)) {
     # Fetch one extra day because daily products are timestamped at the end of
     # their observation period and hourly station records use local-day fields.
+    start_date <- as.Date(start_datetime, tz = "UTC") - 1L
+    if (identical(interval, "month")) {
+      start_date <- lubridate::floor_date(start_date, "month")
+    }
     dl <- downloadECCCObservations(
       stations = location,
-      start = as.Date(start_datetime, tz = "UTC") - 1L,
+      start = start_date,
       end = as.Date(end_datetime, tz = "UTC") + 1L,
       interval = interval,
       quiet = TRUE
@@ -133,6 +139,16 @@ downloadECCCwx <- function(
     if ("time" %in% names(dl)) {
       # then it must be hourly
       data <- data.frame(datetime = dl$time, value = dl[[parameter]]) #Note the different subsetting because dl is a tibble.
+    } else if ("date" %in% names(dl) && identical(interval, "month")) {
+      period_end <- lubridate::ceiling_date(
+        dl$date,
+        "month",
+        change_on_boundary = TRUE
+      )
+      data <- data.frame(
+        datetime = as.POSIXct(period_end, tz = "UTC"),
+        value = dl[[parameter]]
+      )
     } else if (("date" %in% names(dl)) & !("time" %in% names(dl))) {
       # Must be daily or more
       data <- data.frame(
@@ -320,7 +336,9 @@ dlECCCwx_load_cache <- function(cache_file) {
 #' @keywords internal
 #' @noRd
 dlECCCwx_compat_names <- function(data, interval) {
-  if (!nrow(data)) return(data)
+  if (!nrow(data)) {
+    return(data)
+  }
 
   aliases <- c(
     utc_date = "time",
@@ -369,7 +387,10 @@ dlECCCwx_compat_names <- function(data, interval) {
   if (identical(interval, "hour") && "time" %in% names(data)) {
     data$time <- eccc_as_utc(data$time)
   } else if ("date" %in% names(data)) {
-    data$date <- as.Date(substr(as.character(data$date), 1L, 10L))
+    date <- substr(as.character(data$date), 1L, 10L)
+    month <- !is.na(date) & grepl("^[0-9]{4}-[0-9]{2}$", date)
+    date[month] <- paste0(date[month], "-01")
+    data$date <- as.Date(date, format = "%Y-%m-%d")
   }
   data
 }
