@@ -69,6 +69,7 @@ NOTE that any data point labelled as imputed = TRUE is only replaced if a value 
 A timeseries whose selected synchronization assignment uses
 \code{downloadAquarius} needs credentials in \code{.Renviron} or in that assignment's
 arguments; see \code{\link[=downloadAquarius]{downloadAquarius()}}.
+Forecast adapters use their registered updater.
 
 Transmission adapters can attach operational import-run IDs to their result.
 After comparison and database writing, \code{synchronize_continuous()} finalizes

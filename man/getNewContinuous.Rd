@@ -39,11 +39,12 @@ getNewContinuous(
 The database is updated in-place, and a data.frame is generated with one row per updated location.
 }
 \description{
-Retrieves new real-time data starting from the last local data point. The
-active assignment with the lowest fetch priority in
+Retrieves new real-time observations starting from the last local data point.
+The active observation assignment with the lowest fetch priority in
 \code{continuous.timeseries_source_adapters} supplies each timeseries' source
 function and arguments. Timeseries without an eligible assignment are
-ignored. See \code{\link[=addACTimeseries]{addACTimeseries()}} for creating assignments.
+ignored. Use \code{\link[=getNewContinuousForecasts]{getNewContinuousForecasts()}} to refresh forecasts. See
+\code{\link[=addACTimeseries]{addACTimeseries()}} for creating assignments.
 
 If you are a developer, note that download or source functions MUST be registered in AquaCache using function \code{\link[=registerSourceAdapterArguments]{registerSourceAdapterArguments()}}, and that this operation would normally be completed using the 'patch' system. See patch_56.R for examples.
 \subsection{Default arguments passed to 'source_fx' functions:}{

@@ -1,4 +1,4 @@
-test_that("adapter capabilities require database Patch 56", {
+test_that("adapter capabilities require database Patch 76", {
   local_mocked_bindings(
     dbGetQuery = function(...) stop("relation does not exist"),
     .package = "DBI"
@@ -8,7 +8,7 @@ test_that("adapter capabilities require database Patch 56", {
     getSourceAdapterCapabilities(
       con = structure(list(), class = "mock_con")
     ),
-    "requires database Patch 56"
+    "requires database Patch 76"
   )
 })
 
@@ -30,11 +30,12 @@ test_that("the documented registry helpers are public", {
   ))
 })
 
-test_that("adapter capabilities are parsed from the Patch 56 registry", {
+test_that("adapter capabilities are parsed from the registry", {
   query_count <- 0L
   local_mocked_bindings(
     dbGetQuery = function(con, statement, ...) {
       query_count <<- query_count + 1L
+      expect_match(statement, "forecast_update_fx", fixed = TRUE)
       data.frame(
         source_fx = "downloadNESDIS",
         data_domain = "continuous",
@@ -95,6 +96,7 @@ test_that("adapter capability filters select rows from a multi-domain registry",
     transmission_method_codes_json = "[]",
     argument_schema_json = '{"schema_version":1,"arguments":[]}',
     ui_config_json = "{}",
+    forecast_update_fx = NA_character_,
     enabled = c(TRUE, TRUE, FALSE),
     note = NA_character_
   )
