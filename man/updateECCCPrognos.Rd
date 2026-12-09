@@ -12,7 +12,8 @@ updateECCCPrognos(
   max_run_age_hours = 36,
   attempts = 4L,
   quiet = FALSE,
-  dry_run = FALSE
+  dry_run = FALSE,
+  assignment_ids = NULL
 )
 }
 \arguments{
@@ -32,6 +33,10 @@ updateECCCPrognos(
 \item{quiet}{Suppress download progress messages.}
 
 \item{dry_run}{Download and transform forecasts without writing to the DB.}
+
+\item{assignment_ids}{Optional integer vector of source-adapter assignment
+IDs selected by \code{\link[=getNewContinuousForecasts]{getNewContinuousForecasts()}}. When supplied, only those
+assignments with a fetch priority are considered.}
 }
 \value{
 A data frame summarizing rows downloaded and written per timeseries.

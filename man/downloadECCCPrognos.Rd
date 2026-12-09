@@ -5,7 +5,7 @@
 \title{Download ECCC PROGNOS station forecasts from GeoMet}
 \usage{
 downloadECCCPrognos(
-  stations,
+  stations = NULL,
   reference_time = Sys.time(),
   models = c("HRDPS", "RDPS", "GDPS"),
   max_run_age_hours = 36,
@@ -13,7 +13,17 @@ downloadECCCPrognos(
   api_url = "https://api.weather.gc.ca",
   page_size = 10000L,
   attempts = 4L,
-  quiet = FALSE
+  quiet = FALSE,
+  model = NULL,
+  variable = NULL,
+  prognos_station_id = NULL,
+  iata_id = NULL,
+  wmo_id = NULL,
+  data_provider = NULL,
+  longitude = NULL,
+  latitude = NULL,
+  value_multiplier = 1,
+  value_offset = 0
 )
 }
 \arguments{
@@ -39,6 +49,16 @@ supplied station coordinates. Set to \code{Inf} when coordinates are absent.}
 \item{attempts}{Number of attempts for each HTTP request.}
 
 \item{quiet}{Suppress progress messages.}
+
+\item{model, variable}{Optional model and variable for a single forecast series.}
+
+\item{prognos_station_id, iata_id, wmo_id, data_provider}{Optional station identifiers
+for a single configured series when \code{stations} is omitted.}
+
+\item{longitude, latitude}{Optional coordinates for single-station matching.}
+
+\item{value_multiplier, value_offset}{Optional multiplier and offset for the
+returned forecast values. The defaults preserve provider values.}
 }
 \value{
 A data frame with AquaCache \code{location_id}, model, model run time,

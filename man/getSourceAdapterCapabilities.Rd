@@ -26,7 +26,12 @@ return.}
 \value{
 A \code{data.table} with one row per registered adapter and data domain.
 \code{parallel_group_args}, \code{transmission_method_codes}, \code{argument_schema}, and
-\code{ui_config} are list columns.
+\code{ui_config} are list columns. Patch 76 adds \code{forecast_update_fx}. For a
+continuous forecast adapter it names an AquaCache function accepting \code{con},
+\code{timeseries_ids}, and the corresponding \code{assignment_ids} selected by
+\code{\link[=getNewContinuousForecasts]{getNewContinuousForecasts()}}. The updater returns a data frame with one row
+per processed series and columns \code{timeseries_id}, \code{rows_downloaded}, and
+\code{rows_written}. \code{NA} keeps the adapter's usual import workflow.
 }
 \description{
 Reads the provider-neutral adapter registry created by database Patch 56.
