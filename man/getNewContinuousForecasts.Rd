@@ -4,7 +4,11 @@
 \alias{getNewContinuousForecasts}
 \title{Refresh continuous forecasts}
 \usage{
-getNewContinuousForecasts(con = NULL, timeseries_id = "all", active = c("default", "all"))
+getNewContinuousForecasts(
+  con = NULL,
+  timeseries_id = "all",
+  active = c("default", "all")
+)
 }
 \arguments{
 \item{con}{An AquaCache database connection. When \code{NULL}, opens and closes

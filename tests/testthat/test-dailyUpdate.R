@@ -20,6 +20,7 @@ test_that("dailyUpdate relies on getNewContinuous for continuous stats updates",
           fixed = TRUE
         )
       ) {
+        expect_match(statement, "capability.forecast_update_fx IS NULL", fixed = TRUE)
         return(data.frame(
           timeseries_id = c(101L, 202L),
           last_daily_calculation = as.POSIXct(

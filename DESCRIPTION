@@ -1,6 +1,6 @@
 Package: AquaCache
 Title: Hydrometeorological database creation and maintenance
-Version: 2.9.4
+Version: 2.9.5
 Authors@R: c(
     person("Ghislain", "de Laplante", , email = "ghislain.delaplante@yukon.ca", role = c("aut", "cre"),
            comment = c(ORCID = "0000-0002-5093-9185")),
@@ -81,4 +81,3 @@ Roxygen: list(markdown = TRUE)
 Config/roxygen2/version: 8.1.0
 LinkingTo: 
     Rcpp
-RoxygenNote: 7.3.3

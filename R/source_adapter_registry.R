@@ -16,7 +16,12 @@
 #'
 #' @return A `data.table` with one row per registered adapter and data domain.
 #'   `parallel_group_args`, `transmission_method_codes`, `argument_schema`, and
-#'   `ui_config` are list columns.
+#'   `ui_config` are list columns. Patch 76 adds `forecast_update_fx`. For a
+#'   continuous forecast adapter it names an AquaCache function accepting `con`,
+#'   `timeseries_ids`, and the corresponding `assignment_ids` selected by
+#'   [getNewContinuousForecasts()]. The updater returns a data frame with one row
+#'   per processed series and columns `timeseries_id`, `rows_downloaded`, and
+#'   `rows_written`. `NA` keeps the adapter's usual import workflow.
 #' @export
 getSourceAdapterCapabilities <- function(
   con = NULL,
@@ -95,6 +100,7 @@ getSourceAdapterCapabilities <- function(
          AS transmission_method_codes_json,
        argument_schema::text AS argument_schema_json,
        ui_config::text AS ui_config_json,
+       forecast_update_fx,
        enabled,
        note
      FROM public.source_adapter_capabilities",
@@ -108,7 +114,7 @@ getSourceAdapterCapabilities <- function(
     data.table::as.data.table(DBI::dbGetQuery(con, query)),
     error = function(e) {
       stop(
-        "getSourceAdapterCapabilities requires database Patch 56: ",
+        "getSourceAdapterCapabilities requires database Patch 76: ",
         conditionMessage(e),
         call. = FALSE
       )

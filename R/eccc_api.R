@@ -122,12 +122,18 @@ downloadECCCStations <- function(
 #' @param page_size Number of features requested per API page.
 #' @param attempts Number of attempts for each HTTP request.
 #' @param quiet Suppress progress messages.
+#' @param model,variable Optional model and variable for a single forecast series.
+#' @param prognos_station_id,iata_id,wmo_id,data_provider Optional station identifiers
+#'   for a single configured series when `stations` is omitted.
+#' @param longitude,latitude Optional coordinates for single-station matching.
+#' @param value_multiplier,value_offset Optional multiplier and offset for the
+#'   returned forecast values. The defaults preserve provider values.
 #'
 #' @return A data frame with AquaCache `location_id`, model, model run time,
 #'   forecast time, variable, value, unit, lead time, and ECCC station fields.
 #' @export
 downloadECCCPrognos <- function(
-  stations,
+  stations = NULL,
   reference_time = Sys.time(),
   models = c("HRDPS", "RDPS", "GDPS"),
   max_run_age_hours = 36,
@@ -135,14 +141,36 @@ downloadECCCPrognos <- function(
   api_url = "https://api.weather.gc.ca",
   page_size = 10000L,
   attempts = 4L,
-  quiet = FALSE
+  quiet = FALSE,
+  model = NULL,
+  variable = NULL,
+  prognos_station_id = NULL,
+  iata_id = NULL,
+  wmo_id = NULL,
+  data_provider = NULL,
+  longitude = NULL,
+  latitude = NULL,
+  value_multiplier = 1,
+  value_offset = 0
 ) {
-  model_info <- list(
-    HRDPS = list(cycles = c(0L, 6L, 12L, 18L), final_lead = "PT048H"),
-    RDPS = list(cycles = c(0L, 6L, 12L, 18L), final_lead = "PT084H"),
-    GDPS = list(cycles = c(0L, 12L), final_lead = "PT168H")
-  )
-  models <- toupper(models)
+  single_station <- is.null(stations)
+  if (single_station) {
+    ids <- c(prognos_station_id, iata_id, wmo_id)
+    if (!any(!is.na(ids) & nzchar(ids))) {
+      stop("Supply a PROGNOS ID, airport code, or WMO station ID.")
+    }
+    stations <- data.frame(
+      location_id = "forecast",
+      prognos_station_id = prognos_station_id %||% NA_character_,
+      iata_id = iata_id %||% NA_character_,
+      wmo_id = wmo_id %||% NA_character_,
+      data_provider = data_provider %||% NA_character_,
+      longitude = longitude %||% NA_real_,
+      latitude = latitude %||% NA_real_
+    )
+  }
+  model_info <- eccc_prognos_models()
+  models <- toupper(model %||% models)
   unknown <- setdiff(models, names(model_info))
   if (length(unknown)) {
     stop("Unsupported PROGNOS model(s): ", paste(unknown, collapse = ", "))
@@ -178,36 +206,81 @@ downloadECCCPrognos <- function(
       return(data.frame())
     }
     if (!quiet) {
-      message("Downloading ECCC PROGNOS ", model, " run ", format(run, tz = "UTC"))
+      message(
+        "Downloading ECCC PROGNOS ",
+        model,
+        " run ",
+        format(run, tz = "UTC")
+      )
     }
     query <- list(
       f = "json",
       reference_datetime = format(run, "%Y-%m-%dT%H:%M:%SZ", tz = "UTC"),
       limit = as.integer(page_size)
     )
+    if (single_station && !is.null(prognos_station_id)) {
+      query$prognos_station_id <- prognos_station_id
+    }
+    if (!is.null(variable)) {
+      query$variable <- variable
+    }
     bbox <- eccc_station_bbox(stations)
-    if (!is.null(bbox)) query$bbox <- bbox
+    if (!is.null(bbox)) {
+      query$bbox <- bbox
+    }
     features <- eccc_get_features(endpoint, query, page_size, attempts)
     values <- eccc_features_data_frame(features)
-    if (!nrow(values)) return(values)
+    if (!nrow(values)) {
+      return(values)
+    }
     matched <- eccc_match_prognos(values, stations, max_distance_km)
-    if (!nrow(matched)) return(matched)
+    if (!nrow(matched)) {
+      return(matched)
+    }
     matched$model <- model
     matched$reference_datetime <- as.POSIXct(run, tz = "UTC")
     if ("forecast_datetime" %in% names(matched)) {
       matched$forecast_datetime <- eccc_as_utc(matched$forecast_datetime)
     }
     preferred <- c(
-      "location_id", "model", "reference_datetime", "forecast_datetime",
-      "forecast_leadtime", "variable", "forecast_value", "unit",
-      "station_network", "ade_id", "prognos_station_id"
+      "location_id",
+      "model",
+      "reference_datetime",
+      "forecast_datetime",
+      "forecast_leadtime",
+      "variable",
+      "forecast_value",
+      "unit",
+      "station_network",
+      "ade_id",
+      "prognos_station_id"
     )
     matched[c(
       intersect(preferred, names(matched)),
       setdiff(names(matched), preferred)
     )]
   })
-  eccc_bind_rows(output)
+  result <- eccc_bind_rows(output)
+  if (nrow(result) && !is.null(variable)) {
+    result <- result[result$variable %in% variable, , drop = FALSE]
+  }
+  if (nrow(result) && (value_multiplier != 1 || value_offset != 0)) {
+    result$forecast_value <- as.numeric(result$forecast_value) *
+      value_multiplier +
+      value_offset
+    if (value_multiplier == 1 && value_offset == -273.15) {
+      result$unit[result$unit %in% c("K", "kelvin")] <- "deg C"
+    }
+  }
+  result
+}
+
+eccc_prognos_models <- function() {
+  list(
+    HRDPS = list(cycles = c(0L, 6L, 12L, 18L), final_lead = "PT048H"),
+    RDPS = list(cycles = c(0L, 6L, 12L, 18L), final_lead = "PT084H"),
+    GDPS = list(cycles = c(0L, 12L), final_lead = "PT168H")
+  )
 }
 
 eccc_date_range <- function(start, end) {
@@ -216,7 +289,9 @@ eccc_date_range <- function(start, end) {
   if (length(start) != 1L || is.na(start) || length(end) != 1L || is.na(end)) {
     stop("`start` and `end` must each be one valid date.")
   }
-  if (start > end) stop("`start` must be on or before `end`.")
+  if (start > end) {
+    stop("`start` must be on or before `end`.")
+  }
   list(start = format(start), end = format(end))
 }
 
@@ -227,14 +302,21 @@ eccc_observation_station_keys <- function(stations) {
       c("climate_id", "CLIMATE_IDENTIFIER"),
       required = FALSE
     )
-    station <- eccc_column(stations, c("station_id", "STN_ID"), required = FALSE)
+    station <- eccc_column(
+      stations,
+      c("station_id", "STN_ID"),
+      required = FALSE
+    )
     out <- data.frame(field = character(), value = character())
     if (!is.null(climate)) {
       keep <- !is.na(climate) & nzchar(trimws(as.character(climate)))
-      out <- rbind(out, data.frame(
-        field = "CLIMATE_IDENTIFIER",
-        value = as.character(climate[keep])
-      ))
+      out <- rbind(
+        out,
+        data.frame(
+          field = "CLIMATE_IDENTIFIER",
+          value = as.character(climate[keep])
+        )
+      )
     }
     if (!is.null(station)) {
       has_climate <- if (is.null(climate)) {
@@ -242,11 +324,16 @@ eccc_observation_station_keys <- function(stations) {
       } else {
         !is.na(climate) & nzchar(trimws(as.character(climate)))
       }
-      keep <- !has_climate & !is.na(station) & nzchar(trimws(as.character(station)))
-      out <- rbind(out, data.frame(
-        field = "STN_ID",
-        value = as.character(station[keep])
-      ))
+      keep <- !has_climate &
+        !is.na(station) &
+        nzchar(trimws(as.character(station)))
+      out <- rbind(
+        out,
+        data.frame(
+          field = "STN_ID",
+          value = as.character(station[keep])
+        )
+      )
     }
   } else {
     values <- unique(as.character(stations))
@@ -258,7 +345,9 @@ eccc_observation_station_keys <- function(stations) {
     )
   }
   out <- unique(out)
-  if (!nrow(out)) stop("No ECCC climate or station identifiers were supplied.")
+  if (!nrow(out)) {
+    stop("No ECCC climate or station identifiers were supplied.")
+  }
   out
 }
 
@@ -273,9 +362,13 @@ eccc_get_features <- function(endpoint, query, page_size, attempts) {
     query$offset <- offset
     response <- eccc_get_json(endpoint, query, attempts)
     batch <- response$features
-    if (is.null(batch)) batch <- list()
+    if (is.null(batch)) {
+      batch <- list()
+    }
     features <- c(features, batch)
-    if (length(batch) < page_size) break
+    if (length(batch) < page_size) {
+      break
+    }
     offset <- offset + length(batch)
   }
   features
@@ -305,7 +398,9 @@ eccc_get_json <- function(endpoint, query, attempts = 4L) {
       },
       error = identity
     )
-    if (!inherits(answer, "error")) return(answer)
+    if (!inherits(answer, "error")) {
+      return(answer)
+    }
     if (attempt == attempts) {
       stop(
         "ECCC API request failed after ",
@@ -322,7 +417,9 @@ eccc_get_json <- function(endpoint, query, attempts = 4L) {
 }
 
 eccc_features_data_frame <- function(features) {
-  if (!length(features)) return(data.frame())
+  if (!length(features)) {
+    return(data.frame())
+  }
   rows <- lapply(features, function(feature) {
     properties <- feature$properties
     properties[vapply(properties, is.null, logical(1))] <- NA
@@ -337,11 +434,15 @@ eccc_features_data_frame <- function(features) {
 
 eccc_bind_rows <- function(rows) {
   rows <- Filter(function(x) is.data.frame(x) && nrow(x), rows)
-  if (!length(rows)) return(data.frame())
+  if (!length(rows)) {
+    return(data.frame())
+  }
   columns <- unique(unlist(lapply(rows, names), use.names = FALSE))
   rows <- lapply(rows, function(x) {
     missing <- setdiff(columns, names(x))
-    for (name in missing) x[[name]] <- NA
+    for (name in missing) {
+      x[[name]] <- NA
+    }
     x[columns]
   })
   out <- do.call(rbind, rows)
@@ -352,7 +453,9 @@ eccc_bind_rows <- function(rows) {
 eccc_column <- function(data, candidates, required = TRUE) {
   key <- match(tolower(candidates), tolower(names(data)), nomatch = 0L)
   key <- key[key > 0L]
-  if (length(key)) return(data[[key[[1L]]]])
+  if (length(key)) {
+    return(data[[key[[1L]]]])
+  }
   if (required) {
     stop(
       "Missing required station column; expected one of: ",
@@ -368,8 +471,14 @@ eccc_prognos_stations <- function(stations) {
   }
   optional_column <- function(candidates, mode = "character") {
     value <- eccc_column(stations, candidates, FALSE)
-    if (is.null(value)) value <- rep(NA, nrow(stations))
-    if (mode == "numeric") suppressWarnings(as.numeric(value)) else as.character(value)
+    if (is.null(value)) {
+      value <- rep(NA, nrow(stations))
+    }
+    if (mode == "numeric") {
+      suppressWarnings(as.numeric(value))
+    } else {
+      as.character(value)
+    }
   }
   out <- data.frame(
     location_id = as.character(eccc_column(
@@ -377,9 +486,16 @@ eccc_prognos_stations <- function(stations) {
       c("location_id", "MSC_ID", "location")
     )),
     prognos_station_id = optional_column("prognos_station_id"),
-    iata_id = toupper(optional_column(c("iata_id", "IATA_ID", "TC_IDENTIFIER"))),
+    iata_id = toupper(optional_column(c(
+      "iata_id",
+      "IATA_ID",
+      "TC_IDENTIFIER"
+    ))),
     wmo_id = optional_column(c("wmo_id", "WMO_ID", "WMO_IDENTIFIER")),
-    data_provider = toupper(optional_column(c("data_provider", "Data_Provider"))),
+    data_provider = toupper(optional_column(c(
+      "data_provider",
+      "Data_Provider"
+    ))),
     lon = optional_column(c("longitude", "Longitude", "lon"), "numeric"),
     lat = optional_column(c("latitude", "Latitude", "lat"), "numeric"),
     stringsAsFactors = FALSE
@@ -392,13 +508,18 @@ eccc_prognos_stations <- function(stations) {
 
 eccc_station_bbox <- function(stations, pad = 0.5) {
   keep <- is.finite(stations$lon) & is.finite(stations$lat)
-  if (!any(keep)) return(NULL)
-  paste(c(
-    min(stations$lon[keep]) - pad,
-    min(stations$lat[keep]) - pad,
-    max(stations$lon[keep]) + pad,
-    max(stations$lat[keep]) + pad
-  ), collapse = ",")
+  if (!any(keep)) {
+    return(NULL)
+  }
+  paste(
+    c(
+      min(stations$lon[keep]) - pad,
+      min(stations$lat[keep]) - pad,
+      max(stations$lon[keep]) + pad,
+      max(stations$lat[keep]) + pad
+    ),
+    collapse = ","
+  )
 }
 
 eccc_latest_prognos_run <- function(
@@ -420,14 +541,20 @@ eccc_latest_prognos_run <- function(
     if (hour %in% model$cycles) {
       query <- list(
         f = "json",
-        reference_datetime = format(candidate, "%Y-%m-%dT%H:%M:%SZ", tz = "UTC"),
+        reference_datetime = format(
+          candidate,
+          "%Y-%m-%dT%H:%M:%SZ",
+          tz = "UTC"
+        ),
         variable = "AirTemp",
         forecast_leadtime = model$final_lead,
         limit = 1L,
         skipGeometry = "true",
         properties = "reference_datetime"
       )
-      if (!is.null(bbox)) query$bbox <- bbox
+      if (!is.null(bbox)) {
+        query$bbox <- bbox
+      }
       response <- eccc_get_json(endpoint, query, attempts)
       if (length(response$features)) return(candidate)
     }
@@ -465,7 +592,9 @@ eccc_match_prognos <- function(values, stations, max_distance_km) {
       c("synop", row$wmo_id)
     )
     for (j in seq_len(nrow(keys))) {
-      if (is.na(keys[j, 2L]) || !nzchar(keys[j, 2L])) next
+      if (is.na(keys[j, 2L]) || !nzchar(keys[j, 2L])) {
+        next
+      }
       if (keys[j, 1L] == "prognos" && "prognos_station_id" %in% names(values)) {
         hit <- toupper(values$prognos_station_id) == keys[j, 2L]
       } else {
@@ -473,8 +602,12 @@ eccc_match_prognos <- function(values, stations, max_distance_km) {
           values$ade_id == keys[j, 2L]
       }
       hit[is.na(hit)] <- FALSE
-      if (!any(hit)) next
-      if (is.finite(row$lon) && is.finite(row$lat) && is.finite(max_distance_km)) {
+      if (!any(hit)) {
+        next
+      }
+      if (
+        is.finite(row$lon) && is.finite(row$lat) && is.finite(max_distance_km)
+      ) {
         geometry <- values$geometry[which(hit)[1L]][[1L]]
         if (!is.null(geometry$coordinates)) {
           distance <- eccc_distance_km(
