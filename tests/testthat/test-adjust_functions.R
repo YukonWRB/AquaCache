@@ -62,6 +62,7 @@ test_that("identical qualifier segments merge without affecting other types", {
     qualifier_id = c(NA, 30L, 40L, NA),
     timeseries_id = rep(183L, 4),
     qualifier_type_id = c(18L, 18L, 1L, 1L),
+    no_source_update = FALSE,
     start_dt = as.POSIXct(
       c(
         "2024-06-07 07:00:00",
@@ -82,15 +83,12 @@ test_that("identical qualifier segments merge without affecting other types", {
     )
   )
 
-  result <- merge_overlapping_same_value_segments(
-    segments,
-    value_col = "qualifier_type_id",
-    id_col = "qualifier_id"
-  )
+  result <- reconcile_qualifier_ranges(segments[!is.na(segments$qualifier_id), ],
+    segments[is.na(segments$qualifier_id), ], c(2L, 3L), FALSE)
 
   expect_equal(nrow(result$segments), 3)
   expect_equal(
-    result$segments$qualifier_type_id,
+    sort(result$segments$qualifier_type_id),
     c(1L, 1L, 18L)
   )
   expect_equal(
@@ -113,21 +111,17 @@ test_that("merging qualifier segments reports redundant existing IDs", {
     qualifier_id = c(10L, 11L),
     timeseries_id = rep(183L, 2),
     qualifier_type_id = rep(18L, 2),
+    no_source_update = FALSE,
     start_dt = as.POSIXct(
-      c("2024-01-01", "2024-02-01"),
+      c("2024-01-01", "2024-03-01"),
       tz = "UTC"
     ),
-    end_dt = as.POSIXct(
-      c("2024-03-01", "2024-04-01"),
-      tz = "UTC"
-    )
+    end_dt = c(annotation_shift(as.POSIXct("2024-03-01", tz = "UTC"), -1L),
+               as.POSIXct("2024-04-01", tz = "UTC"))
   )
 
-  result <- merge_overlapping_same_value_segments(
-    segments,
-    value_col = "qualifier_type_id",
-    id_col = "qualifier_id"
-  )
+  incoming <- transform(segments[1L, ], qualifier_id = NA_integer_, end_dt = segments$end_dt[2L])
+  result <- reconcile_qualifier_ranges(segments, incoming, c(1L, 2L), FALSE)
 
   expect_equal(nrow(result$segments), 1)
   expect_equal(result$segments$qualifier_id, 10L)
@@ -148,6 +142,7 @@ test_that("adjust_qualifier merges a qualifier repeated across rank streams", {
     con,
     "SELECT qualifier_type_id
        FROM public.qualifier_types
+      WHERE qualifier_type_code NOT IN ('UNK', 'UNS')
       ORDER BY qualifier_type_id
       LIMIT 3;"
   )$qualifier_type_id
@@ -268,6 +263,38 @@ test_that("adjust_qualifier merges a qualifier repeated across rank streams", {
   )
 })
 
+test_that("grade and approval writers give known codes precedence over protected placeholders", {
+  con <- connect_test()
+  on.exit(cleanup_postgres_session(con))
+  DBI::dbExecute(con, "BEGIN")
+  tsid <- DBI::dbGetQuery(con, "SELECT timeseries_id FROM continuous.timeseries ORDER BY timeseries_id LIMIT 1")$timeseries_id
+  t0 <- as.POSIXct("2099-06-01", tz = "UTC")
+
+  for (kind in c("grade", "approval")) {
+    adjust <- get(paste0("adjust_", kind))
+    type <- paste0(kind, "_type_id")
+    code <- paste0(kind, "_type_code")
+    data <- data.frame(datetime = t0 + c(0, 2), code = "UNK", no_source_update = TRUE)
+    names(data)[2L] <- kind
+    adjust(con, tsid, data)
+    data <- data.frame(datetime = t0 + 1, code = "A")
+    names(data)[2L] <- kind
+    adjust(con, tsid, data, source_update = TRUE)
+    data[[kind]] <- "UNS"
+    adjust(con, tsid, data, source_update = TRUE)
+    rows <- DBI::dbGetQuery(con, sprintf(
+      "SELECT %s AS code, start_datetime, end_datetime, no_source_update
+       FROM continuous.%ss JOIN public.%s_types USING (%s)
+       WHERE timeseries_id = $1 AND start_datetime <= $3 AND end_datetime >= $2
+       ORDER BY start_datetime", code, kind, kind, type
+    ), params = list(tsid, t0, t0 + 2))
+    expect_identical(rows$code, c("UNK", "A", "UNK"))
+    expect_identical(rows$no_source_update, c(TRUE, FALSE, TRUE))
+    expect_equal(rows$start_datetime, c(t0, t0 + 1, annotation_shift(t0 + 1, 1L)))
+    expect_equal(rows$end_datetime, c(annotation_shift(t0 + 1, -1L), t0 + 1, t0 + 2))
+  }
+})
+
 test_that("adjust_owner maps organization names and updates owner segments", {
   con <- connect_test()
   on.exit(cleanup_postgres_session(con))
@@ -336,6 +363,27 @@ test_that("adjust_owner maps organization names and updates owner segments", {
     owners_out$end_dt,
     c("2099-01-02 23:59:59.999999+00", "2099-01-10 00:00:00+00")
   )
+})
+
+test_that("an invalid annotation is rejected inside the writer's savepoint", {
+  con <- connect_test()
+  on.exit(cleanup_postgres_session(con))
+  dbTransBegin(con)
+  tsid <- DBI::dbGetQuery(con, "SELECT timeseries_id FROM continuous.timeseries ORDER BY timeseries_id LIMIT 1")$timeseries_id
+  datetime <- as.POSIXct("2099-07-01", tz = "UTC")
+  adjust_grade(con, tsid, data.frame(datetime = datetime, grade = "A"))
+  expect_error(write_annotations(con, tsid, "grades", function() {
+    DBI::dbExecute(con,
+      "INSERT INTO continuous.grades (timeseries_id, grade_type_id, start_datetime, end_datetime)
+       SELECT $1, grade_type_id, $2, $2 FROM public.grade_types WHERE grade_type_code = 'UNK'",
+      params = list(tsid, annotation_db_timestamp(datetime)))
+    TRUE
+  }), "grades_no_overlap")
+  remaining <- DBI::dbGetQuery(con,
+    "SELECT grade_type_code FROM continuous.grades JOIN public.grade_types USING (grade_type_id)
+     WHERE timeseries_id = $1 AND start_datetime = $2",
+    params = list(tsid, annotation_db_timestamp(datetime)))
+  expect_identical(remaining$grade_type_code, "A")
 })
 
 test_that("adjust_contributor accepts date column and delete removes later segments", {
@@ -413,7 +461,7 @@ test_that("adjust_grade splits an existing contiguous period when inserting a mi
 
   grade_types <- DBI::dbGetQuery(
     con,
-    "SELECT grade_type_id FROM public.grade_types ORDER BY grade_type_id LIMIT 2;"
+    "SELECT grade_type_id FROM public.grade_types WHERE grade_type_code NOT IN ('UNK', 'UNS') ORDER BY grade_type_id LIMIT 2;"
   )
 
   expect_gte(nrow(grade_types), 2)

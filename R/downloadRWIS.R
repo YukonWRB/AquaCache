@@ -9,6 +9,8 @@
 #' @param end_datetime Specify as class Date, POSIXct OR as character string which can be interpreted as POSIXct. If character, UTC offset of 0 will be assigned, otherwise conversion to UTC 0 will be performed on POSIXct class input. If Date, time will default to 23:59:59 to capture whole day.
 #' @param con A connection to the aquacache database, necessary to allow for the mapping of NWIS approvals, grades, and qualifiers to the database. If left NULL connection will be made and closed automatically using the function [AquaConnect()] and its default parameters.
 #' @param rwis A connection to the RWIS database. If left NULL a connection will be made and closed automatically using the function [RWISConnect()] and its default parameters.
+#' @param username,password Optional RWIS credentials for this request when
+#'   `rwis` is omitted. Defaults come from `rwisUser` and `rwisPass`.
 #'
 #' @return A data.frame object of hydrometric data, with datetimes in UTC-0.
 #' @export
@@ -19,10 +21,12 @@ downloadRWIS <- function(
   start_datetime,
   end_datetime = Sys.time(),
   con = NULL,
-  rwis = NULL
+  rwis = NULL,
+  username = Sys.getenv("rwisUser"),
+  password = Sys.getenv("rwisPass")
 ) {
   if (is.null(rwis)) {
-    rwis <- RWISConnect()
+    rwis <- RWISConnect(username = username, password = password)
     on.exit(DBI::dbDisconnect(rwis), add = TRUE)
   }
 
@@ -41,7 +45,7 @@ downloadRWIS <- function(
         attr(start_datetime, "tzone") <- "UTC"
       } else if (
         inherits(start_datetime, "Date") |
-        (inherits(start_datetime, "character") & nchar(start_datetime) == 10)
+          (inherits(start_datetime, "character") & nchar(start_datetime) == 10)
       ) {
         # defaults to 0 hour
         start_datetime <- as.POSIXct(start_datetime, tz = "UTC")
@@ -53,7 +57,7 @@ downloadRWIS <- function(
       stop("Failed to convert parameter start_datetime to POSIXct.")
     }
   )
-  
+
   # Checking end_datetime parameter
   tryCatch(
     {
@@ -64,7 +68,7 @@ downloadRWIS <- function(
         attr(end_datetime, "tzone") <- "UTC"
       } else if (
         inherits(end_datetime, "Date") |
-        (inherits(end_datetime, "character") & nchar(end_datetime) == 10)
+          (inherits(end_datetime, "character") & nchar(end_datetime) == 10)
       ) {
         # defaults to very end of day
         end_datetime <- as.POSIXct(end_datetime, tz = "UTC")
@@ -84,8 +88,8 @@ downloadRWIS <- function(
       # abbreviation is unique in stations_station table
       stn_id <- DBI::dbGetQuery(
         rwis,
-        "SELECT id FROM public.stations_station WHERE abbreviation = $1",
-        params = list(location)
+        "SELECT id FROM public.stations_station WHERE upper(abbreviation) = upper($1)",
+        params = list(as.character(location))
       )[1, 1]
 
       # Get the data from public.measurements_measurement table for the specified location id, parameter, and datetime range
@@ -97,17 +101,13 @@ downloadRWIS <- function(
           "SELECT measurement_time AS datetime, value ",
           "FROM public.measurements_measurement, ",
           "UNNEST(",
-          parameter,
+          DBI::dbQuoteIdentifier(rwis, parameter),
           ") AS value ",
-          "WHERE station_id = ",
-          stn_id,
-          " AND measurement_time BETWEEN '",
-          start_datetime,
-          "' AND '",
-          end_datetime,
-          "' AND value IS NOT NULL AND value != -9999 ",
+          "WHERE station_id = $1 AND measurement_time BETWEEN $2 AND $3 ",
+          "AND value IS NOT NULL AND value != -9999 ",
           "ORDER BY measurement_time ASC"
-        )
+        ),
+        params = list(stn_id, start_datetime, end_datetime)
       )
 
       # Check for duplicate datetimes and trow a stop if found

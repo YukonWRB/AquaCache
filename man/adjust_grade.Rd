@@ -16,13 +16,18 @@ adjust_grade(con, timeseries_id, data, delete = FALSE, source_update = FALSE)
 \item{delete}{Logical. If TRUE, the function will delete grades which come entirely after the start of 'data'. This ensures synchronization with remote data stores and is called as TRUE from the 'synchronize' functions.}
 
 \item{source_update}{Logical. Set TRUE when \code{data} came from a source
-adapter or synchronization workflow. Existing intervals marked
-\code{no_source_update} are then immutable. Direct/manual calls leave this FALSE
-and may set \code{data$no_source_update} explicitly.}
+adapter or synchronization workflow. Source protection is preserved where
+a known grade does not replace an \code{UNK} or \code{UNS} placeholder. Manual calls
+may set \code{data$no_source_update} explicitly.}
 }
 \value{
 Modifies the 'grades' table in the database.
 }
 \description{
 Adjust the grade of a timeseries in the database
+}
+\details{
+Known grades take precedence over \code{UNK} and \code{UNS} on shared
+timestamps. Covered portions of placeholders are removed, including when
+the placeholder is source-protected.
 }

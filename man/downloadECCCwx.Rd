@@ -26,7 +26,9 @@ names such as \code{"temp"}, \code{"wind_spd"}, \code{"wind_dir"}, \code{"mean_t
 
 \item{end_datetime}{Specify as class Date, POSIXct OR as character string which can be interpreted as POSIXct. If character, UTC offset of 0 will be assigned, otherwise conversion to UTC 0 will be performed on POSIXct class input. If Date, time will default to 23:59:59 to capture whole day.}
 
-\item{interval}{One of \code{"hour"}, \code{"day"}, or \code{"month"}.}
+\item{interval}{One of \code{"hour"}, \code{"day"}, or \code{"month"}. Monthly
+observations are timestamped at the end of their calendar month, expressed
+as midnight UTC on the first day of the following month.}
 
 \item{con}{A connection to the aquacache database, necessary to allow for the mapping of Aquarius approvals, grades, and qualifiers to the database. If left NULL connection will be made and closed automatically.}
 }

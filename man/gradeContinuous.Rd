@@ -68,46 +68,35 @@ treated as missing. Each reading gets at most one rule qualifier, by
 severity: ERROR > SSM > PSM > CT > SUS.
 }
 \details{
-\strong{One managed code per reading.} After grading, every reading in the
-window carries exactly one of the codes the grader manages: a new code
-replaces the old one rather than being added beside it, e.g. a reading
-first left UNS for lack of "ahead" context and later judged ERROR.
+\strong{Managed codes.} A new known rule result replaces an editable managed
+qualifier at that timestamp. A baseline fills gaps without replacing a
+known qualifier.
 
 \strong{Which ranges are replaced.} Only stored qualifiers of the codes the
 grader manages (\code{UNK}, \code{UNS}, \code{baseline}, \code{replace} and the codes its rules
-emit), inside the graded window, and only if not protected
-(\code{no_source_update = TRUE}). A baseline \code{UNK} or \code{UNS} is omitted where a
-different qualifier already covers the reading; a rule qualifier may
-overlap another non-placeholder qualifier.
-Codes it does not manage are left alone. Ranges it writes are
-source-managed (\code{no_source_update = FALSE}), so later runs can replace
-them.
+emit) can be replaced by new rule output. \code{UNK} and \code{UNS} are placeholders.
+Known qualifiers take precedence over them, including when the placeholder
+is protected. A known rule qualifier can overlap a different known code
+outside the managed set.
 
-Inactive saved assignments also contribute managed codes, so unprotected
-flags can be cleared to \code{baseline}. Previously auto-screened \code{S} ranges are
-reconsidered only for explicit rule-removal reconciliation (or when
-\code{reconcile_auto_screened = TRUE}). With no active rules, unprotected managed
-flags in the eligible graded window become \code{baseline}. Use \code{from = NULL} to
-clear the whole record. Series with no saved assignments are left alone. A
-preview also manages codes from saved assignments omitted from the proposed
-set.
+Inactive saved assignments also contribute managed codes. Previously
+auto-screened \code{S} ranges are reconsidered for explicit rule-removal
+reconciliation or when \code{reconcile_auto_screened = TRUE}. Use \code{from = NULL}
+to grade the whole record. A preview also considers codes from saved
+assignments omitted from the proposed set.
 
 \strong{Approval-aware screening.} Readings whose current approval code is
 \code{UNK}, \code{UNS} or \code{N} (not reviewed), or which have no approval row, may be
 screened. Other approval codes are retained and excluded from automatic
-QC. Protected approval ranges keep their current code. Qualifier and
+QC. Protected known approval ranges keep their current code. Qualifier and
 approval writes are split around these ranges, including when no reading
 falls within an existing approval interval. \code{S} is included only when
 \code{reconcile_auto_screened = TRUE}, for explicit rule-removal reconciliation;
 it is otherwise treated as an existing approval that must be left alone.
 
-\strong{Protected readings.} A reading covered by a protected range of a
-managed code gets no new code of any type: the protected range is never
-changed, and the grader writes around it. Rules only reproduce what they
-detect, so this is how a flag set some other way (by hand, or loaded from
-a legacy QC system) survives a regrade, and also a re-sync, which replaces
-unprotected qualifiers. With \code{from = NULL} the whole record is regraded,
-with a warning.
+\strong{Protected readings.} The grader writes around protected known ranges
+of managed codes. A known rule output can trim or split a protected
+placeholder while preserving protection on the uncovered portions.
 
 \strong{Windows.} Rules that look at neighbouring readings are given enough
 context either side of the graded readings, and readings near the start
