@@ -412,14 +412,15 @@ test_that("qualifier exclusion validation is scoped to the QC constraint", {
      ORDER BY timeseries_id
      LIMIT 1"
   )$timeseries_id
-  qualifier_type_id <- DBI::dbGetQuery(
+  qualifier_types <- DBI::dbGetQuery(
     con,
-    "SELECT qualifier_type_id
-     FROM public.qualifier_types
-     WHERE qualifier_type_code = 'UNS'"
-  )$qualifier_type_id
+    "SELECT
+       min(qualifier_type_id) FILTER (WHERE qualifier_type_code = 'UNS') AS placeholder,
+       min(qualifier_type_id) FILTER (WHERE qualifier_type_code NOT IN ('UNK', 'UNS')) AS known
+     FROM public.qualifier_types"
+  )
   skip_if(
-    !length(tsid) || !length(qualifier_type_id),
+    !length(tsid) || anyNA(qualifier_types),
     "testdb lacks qualifier fixtures"
   )
 
@@ -430,7 +431,7 @@ test_that("qualifier exclusion validation is scoped to the QC constraint", {
     "INSERT INTO continuous.qualifiers
        (timeseries_id, qualifier_type_id, start_datetime, end_datetime, no_source_update)
      VALUES ($1, $2, '2999-01-01 00:00:00+00', '2999-01-01 01:00:00+00', FALSE)",
-    params = list(tsid, qualifier_type_id)
+    params = list(tsid, qualifier_types$placeholder)
   )
   DBI::dbExecute(con, "SAVEPOINT qc_overlap_probe")
   DBI::dbExecute(
@@ -438,7 +439,7 @@ test_that("qualifier exclusion validation is scoped to the QC constraint", {
     "INSERT INTO continuous.qualifiers
        (timeseries_id, qualifier_type_id, start_datetime, end_datetime, no_source_update)
      VALUES ($1, $2, '2999-01-01 00:30:00+00', '2999-01-01 01:30:00+00', FALSE)",
-    params = list(tsid, qualifier_type_id)
+    params = list(tsid, qualifier_types$placeholder)
   )
   expect_error(
     validate_annotation_overlaps(con, "qualifiers"),
@@ -447,6 +448,20 @@ test_that("qualifier exclusion validation is scoped to the QC constraint", {
   DBI::dbExecute(con, "ROLLBACK TO SAVEPOINT qc_overlap_probe")
   DBI::dbExecute(con, "RELEASE SAVEPOINT qc_overlap_probe")
   expect_null(validate_annotation_overlaps(con, "qualifiers"))
+
+  DBI::dbExecute(con, "SAVEPOINT qc_overlap_probe")
+  DBI::dbExecute(
+    con,
+    "INSERT INTO continuous.qualifiers
+       (timeseries_id, qualifier_type_id, start_datetime, end_datetime, no_source_update)
+     VALUES ($1, $2, '2999-01-01 00:30:00+00', '2999-01-01 01:30:00+00', FALSE)",
+    params = list(tsid, qualifier_types$known)
+  )
+  expect_error(
+    validate_annotation_overlaps(con, "qualifiers"),
+    "qualifiers_no_overlap|cannot overlap any other qualifier"
+  )
+  DBI::dbExecute(con, "ROLLBACK TO SAVEPOINT qc_overlap_probe")
 })
 
 # Exercise the public grader and its real range writer against an in-memory

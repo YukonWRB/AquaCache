@@ -380,142 +380,6 @@ local({
       DBI::dbExecute(
         con,
         r"---(
-        -- Recheck cross-type conflicts after repair using the series/time index.
-        DO $qualifier_preflight$
-        DECLARE
-          special_id integer;
-          other_id integer;
-        BEGIN
-          SELECT special.qualifier_id, other.qualifier_id
-          INTO special_id, other_id
-          FROM continuous.qualifiers special
-          JOIN public.qualifier_types type USING (qualifier_type_id)
-          JOIN LATERAL (
-            SELECT other.qualifier_id
-            FROM continuous.qualifiers other
-            WHERE other.timeseries_id = special.timeseries_id
-              AND other.qualifier_type_id <> special.qualifier_type_id
-              AND other.start_datetime <= special.end_datetime
-              AND other.end_datetime >= special.start_datetime
-            LIMIT 1
-          ) other ON true
-          WHERE type.qualifier_type_code IN ('UNK', 'UNS')
-          LIMIT 1;
-
-          IF FOUND THEN
-            RAISE EXCEPTION 'Existing qualifiers % and % overlap under the revised UNK/UNS rule.',
-              special_id, other_id
-              USING ERRCODE = '23P01',
-                    HINT = 'Review the conflicting qualifiers before applying patch 76.';
-          END IF;
-        END;
-        $qualifier_preflight$;
-
-        ALTER TABLE continuous.qualifiers
-          DROP CONSTRAINT qualifiers_no_overlap,
-          ADD CONSTRAINT qualifiers_no_overlap
-            EXCLUDE USING gist (
-              timeseries_id WITH =,
-              qualifier_type_id WITH =,
-              continuous.annotation_range(start_datetime, end_datetime) WITH &&
-            ) DEFERRABLE INITIALLY DEFERRED;
-
-        -- A write marker makes transactions with older snapshots retry after
-        -- a concurrent edit. Advisory locks alone cannot refresh such snapshots.
-        -- Marker keys are independent of the series lifecycle.
-        CREATE TABLE information.qualifier_overlap_writes (
-          timeseries_id integer PRIMARY KEY
-        );
-        REVOKE ALL ON information.qualifier_overlap_writes FROM PUBLIC;
-        ALTER TABLE information.qualifier_overlap_writes ENABLE ROW LEVEL SECURITY;
-        COMMENT ON TABLE information.qualifier_overlap_writes IS
-          'Internal per-series transaction markers for serializing qualifier overlap checks.';
-
-        CREATE OR REPLACE FUNCTION continuous.lock_qualifier_overlap_check()
-        RETURNS trigger
-        LANGUAGE plpgsql
-        SECURITY DEFINER
-        SET search_path TO pg_catalog
-        AS $function$
-        BEGIN
-          IF TG_OP = 'UPDATE' AND OLD.timeseries_id <> NEW.timeseries_id THEN
-            PERFORM pg_advisory_xact_lock(
-              hashtext('continuous.qualifier-special-overlap'),
-              LEAST(OLD.timeseries_id, NEW.timeseries_id)
-            );
-            PERFORM pg_advisory_xact_lock(
-              hashtext('continuous.qualifier-special-overlap'),
-              GREATEST(OLD.timeseries_id, NEW.timeseries_id)
-            );
-          ELSE
-            PERFORM pg_advisory_xact_lock(
-              hashtext('continuous.qualifier-special-overlap'), NEW.timeseries_id
-            );
-          END IF;
-
-          INSERT INTO information.qualifier_overlap_writes (timeseries_id)
-          VALUES (NEW.timeseries_id)
-          ON CONFLICT (timeseries_id) DO UPDATE SET timeseries_id = EXCLUDED.timeseries_id;
-          RETURN NEW;
-        END;
-        $function$;
-
-        CREATE OR REPLACE FUNCTION continuous.check_special_qualifier_overlap()
-        RETURNS trigger
-        LANGUAGE plpgsql
-        SECURITY DEFINER
-        SET search_path TO pg_catalog
-        AS $function$
-        DECLARE
-          new_code text;
-          new_range tstzrange;
-        BEGIN
-          -- A deferred event may describe a row since changed or removed.
-          IF NOT EXISTS (
-            SELECT FROM continuous.qualifiers current_row
-            WHERE current_row.qualifier_id = NEW.qualifier_id
-              AND current_row.timeseries_id = NEW.timeseries_id
-              AND current_row.qualifier_type_id = NEW.qualifier_type_id
-              AND current_row.start_datetime = NEW.start_datetime
-              AND current_row.end_datetime = NEW.end_datetime
-          ) THEN
-            RETURN NULL;
-          END IF;
-
-          SELECT qualifier_type_code INTO new_code
-          FROM public.qualifier_types
-          WHERE qualifier_type_id = NEW.qualifier_type_id;
-          new_range := continuous.annotation_range(NEW.start_datetime, NEW.end_datetime);
-
-          IF EXISTS (
-            SELECT FROM continuous.qualifiers other
-            JOIN public.qualifier_types type USING (qualifier_type_id)
-            WHERE other.timeseries_id = NEW.timeseries_id
-              AND other.qualifier_type_id <> NEW.qualifier_type_id
-              AND (new_code IN ('UNK', 'UNS') OR type.qualifier_type_code IN ('UNK', 'UNS'))
-              AND continuous.annotation_range(other.start_datetime, other.end_datetime) && new_range
-          ) THEN
-            RAISE EXCEPTION USING
-              ERRCODE = '23P01',
-              CONSTRAINT = 'check_special_qualifier_overlap',
-              MESSAGE = 'Unknown (UNK) and unspecified (UNS) qualifiers cannot overlap any other qualifier.',
-              DETAIL = format(
-                'timeseries_id=%s, qualifier_type_code=%s, range=%s',
-                NEW.timeseries_id, new_code, new_range
-              );
-          END IF;
-          RETURN NULL;
-        END;
-        $function$;
-        COMMENT ON FUNCTION continuous.check_special_qualifier_overlap() IS
-          'Deferred cross-type check for UNK and UNS qualifiers, including single observations.';
-        )---",
-        immediate = TRUE
-      )
-
-      DBI::dbExecute(
-        con,
-        r"---(
         DELETE FROM audit.table_registry
         WHERE (schema_name, table_name) = ('instruments', 'sensor_makes');
 
@@ -535,120 +399,6 @@ local({
             history_started_at = coalesce(registry.history_started_at, EXCLUDED.history_started_at),
             updated_at = clock_timestamp();
 
-        LOCK TABLE instruments.sensors, instruments.instrument_sensor_events,
-          instruments.instrument_sensor_event_slots IN SHARE ROW EXCLUSIVE MODE;
-
-        -- Keep observations intact. A retired probe no longer identifies the
-        -- current contents of the slot.
-        CREATE OR REPLACE VIEW instruments.instrument_sensor_current
-          WITH (security_invoker = true, security_barrier = true) AS
-        SELECT DISTINCT ON (e.instrument_id, s.slot_number)
-          e.instrument_id, s.slot_number,
-          CASE WHEN p.date_retired IS NULL THEN p.sensor_id END AS sensor_id,
-          CASE WHEN p.date_retired IS NULL THEN p.sensor_serial END AS sensor_serial,
-          CASE WHEN p.date_retired IS NULL THEN p.sensor_type END AS sensor_type,
-          s.note, e.event_id, e.observer, e.obs_datetime,
-          CASE
-            WHEN s.slot_state = 'installed' AND (p.sensor_id IS NULL OR p.date_retired IS NOT NULL)
-              THEN 'unknown'
-            ELSE s.slot_state
-          END AS slot_state
-        FROM instruments.instrument_sensor_events e
-        JOIN instruments.instrument_sensor_event_slots s USING (event_id)
-        LEFT JOIN instruments.sensors p USING (sensor_id)
-        ORDER BY e.instrument_id, s.slot_number, e.obs_datetime DESC, e.event_id DESC;
-
-        COMMENT ON VIEW instruments.instrument_sensor_current IS
-          'Latest recorded state of each slot. A retired probe is no longer assigned, so a slot last recorded with that probe is shown as unknown.';
-
-        DROP TRIGGER check_sensor_current_assignment_slot ON instruments.instrument_sensor_event_slots;
-        DROP TRIGGER check_sensor_current_assignment_event ON instruments.instrument_sensor_events;
-        DROP FUNCTION instruments.check_sensor_current_assignment_slot();
-        DROP FUNCTION instruments.check_sensor_current_assignment_event();
-
-        -- A single internal row serializes changes to the current projection.
-        -- Deferred validation checks the final state once for a normal transaction.
-        CREATE TABLE information.sensor_assignment_validation (
-          singleton boolean PRIMARY KEY CHECK (singleton),
-          pending boolean NOT NULL
-        );
-        REVOKE ALL ON information.sensor_assignment_validation FROM PUBLIC;
-        ALTER TABLE information.sensor_assignment_validation ENABLE ROW LEVEL SECURITY;
-        COMMENT ON TABLE information.sensor_assignment_validation IS
-          'Internal transaction guard for validating current instrument probe assignments.';
-
-        CREATE FUNCTION instruments.queue_current_sensor_assignment_check()
-        RETURNS trigger
-        LANGUAGE plpgsql
-        SECURITY DEFINER
-        SET search_path TO pg_catalog
-        AS $function$
-        BEGIN
-          INSERT INTO information.sensor_assignment_validation (singleton, pending)
-          VALUES (true, true)
-          ON CONFLICT (singleton) DO UPDATE SET pending = true;
-          RETURN NULL;
-        END;
-        $function$;
-
-        CREATE FUNCTION instruments.validate_current_sensor_assignments()
-        RETURNS trigger
-        LANGUAGE plpgsql
-        SECURITY DEFINER
-        SET search_path TO pg_catalog
-        AS $function$
-        DECLARE
-          duplicate_sensor_id integer;
-        BEGIN
-          IF NOT EXISTS (
-            SELECT FROM information.sensor_assignment_validation WHERE singleton AND pending
-          ) THEN
-            RETURN NULL;
-          END IF;
-
-          SELECT sensor_id INTO duplicate_sensor_id
-          FROM instruments.instrument_sensor_current
-          WHERE slot_state = 'installed'
-          GROUP BY sensor_id
-          HAVING count(*) > 1
-          ORDER BY sensor_id
-          LIMIT 1;
-
-          IF FOUND THEN
-            RAISE EXCEPTION 'Sensor % is currently assigned to multiple instrument slots.',
-              duplicate_sensor_id
-              USING ERRCODE = '23505',
-                    HINT = 'Record or restore a removal event for the other slot in the same transaction.';
-          END IF;
-
-          UPDATE information.sensor_assignment_validation SET pending = false WHERE singleton;
-          RETURN NULL;
-        END;
-        $function$;
-
-        REVOKE EXECUTE ON FUNCTION instruments.queue_current_sensor_assignment_check(),
-          instruments.validate_current_sensor_assignments() FROM PUBLIC;
-
-        CREATE CONSTRAINT TRIGGER validate_current_sensor_assignments
-          AFTER INSERT OR UPDATE ON information.sensor_assignment_validation
-          DEFERRABLE INITIALLY DEFERRED
-          FOR EACH ROW WHEN (NEW.pending)
-          EXECUTE FUNCTION instruments.validate_current_sensor_assignments();
-
-        CREATE TRIGGER queue_current_sensor_assignment_check
-          AFTER INSERT OR UPDATE OR DELETE ON instruments.instrument_sensor_event_slots
-          FOR EACH STATEMENT EXECUTE FUNCTION instruments.queue_current_sensor_assignment_check();
-        CREATE TRIGGER queue_current_sensor_assignment_check
-          AFTER INSERT OR UPDATE OR DELETE ON instruments.instrument_sensor_events
-          FOR EACH STATEMENT EXECUTE FUNCTION instruments.queue_current_sensor_assignment_check();
-        CREATE TRIGGER queue_current_sensor_assignment_check
-          AFTER UPDATE OF date_retired ON instruments.sensors
-          FOR EACH STATEMENT EXECUTE FUNCTION instruments.queue_current_sensor_assignment_check();
-
-        -- Validate any assignments already in the database under the revised view.
-        INSERT INTO information.sensor_assignment_validation (singleton, pending) VALUES (true, true);
-        SET CONSTRAINTS information.validate_current_sensor_assignments IMMEDIATE;
-        SET CONSTRAINTS information.validate_current_sensor_assignments DEFERRED;
         )---",
         immediate = TRUE
       )
@@ -862,6 +612,34 @@ local({
       NULL
     }
 
+    # Apply the revised integrity checks to both fresh and earlier Patch 76 installs.
+    integrity <- DBI::dbGetQuery(
+      con,
+      "SELECT EXISTS (
+         SELECT FROM pg_catalog.pg_constraint
+         WHERE conrelid = 'public.qualifier_types'::regclass
+           AND conname = 'qualifier_types_placeholder_ids_chk'
+       ) AS qualifier_check,
+       to_regclass('instruments.sensor_assignment_validation') IS NOT NULL AS sensor_check"
+    )
+    for (file in c(
+      if (!integrity$qualifier_check) "qualifier_overlaps.sql",
+      if (!integrity$sensor_check) "sensor_assignment_validation.sql"
+    )) {
+      path <- system.file(
+        "patches",
+        "patch_76",
+        file,
+        package = "AquaCache",
+        mustWork = TRUE
+      )
+      DBI::dbExecute(
+        con,
+        paste(readLines(path, warn = FALSE), collapse = "\n"),
+        immediate = TRUE
+      )
+    }
+
     # These additions can also be applied to a database that already has the
     # patch 76 benthic tables, without rerunning the base table creation.
     if (
@@ -876,7 +654,8 @@ local({
         "benthic_rank_keys.sql",
         "benthic_reference_keys.sql",
         "benthic_review.sql",
-        "benthic_comments.sql"
+        "benthic_comments.sql",
+        "benthic_import.sql"
       )) {
         path <- system.file(
           "patches",

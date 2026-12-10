@@ -67,13 +67,35 @@ lock_annotation_series <- function(con, timeseries_id) {
 # These are the named AquaCache constraints on each series' annotations.
 # Surface deferred failures inside the writer/import savepoint.
 validate_annotation_overlaps <- function(con, tables) {
-  checks <- paste0("continuous.", tables, "_no_overlap")
+  checks <- paste(paste0("continuous.", tables, "_no_overlap"), collapse = ", ")
   if ("qualifiers" %in% tables) {
-    checks <- c(checks, "continuous.check_special_qualifier_overlap")
+    # Earlier patches enforce cross-type qualifier overlaps with a separate trigger.
+    DBI::dbExecute(
+      con,
+      sprintf(
+        "SET CONSTRAINTS %1$s IMMEDIATE;
+         DO $legacy_qualifier_check$
+         BEGIN
+           IF EXISTS (
+             SELECT FROM pg_catalog.pg_trigger
+             WHERE tgrelid = 'continuous.qualifiers'::regclass
+               AND tgname = 'check_special_qualifier_overlap'
+               AND tgconstraint <> 0
+           ) THEN
+             SET CONSTRAINTS continuous.check_special_qualifier_overlap IMMEDIATE;
+             SET CONSTRAINTS continuous.check_special_qualifier_overlap DEFERRED;
+           END IF;
+         END;
+         $legacy_qualifier_check$;
+         SET CONSTRAINTS %1$s DEFERRED",
+        checks
+      ),
+      immediate = TRUE
+    )
+  } else {
+    DBI::dbExecute(con, paste("SET CONSTRAINTS", checks, "IMMEDIATE"))
+    DBI::dbExecute(con, paste("SET CONSTRAINTS", checks, "DEFERRED"))
   }
-  checks <- paste(checks, collapse = ", ")
-  DBI::dbExecute(con, paste("SET CONSTRAINTS", checks, "IMMEDIATE"))
-  DBI::dbExecute(con, paste("SET CONSTRAINTS", checks, "DEFERRED"))
   invisible(NULL)
 }
 

@@ -184,12 +184,15 @@ test_that("shared makes and explicit slot states work in testdb", {
     "null value in column \"slot_state\""
   )
   rejected(
-    run(
-      "INSERT INTO instruments.instrument_sensor_event_slots (event_id, slot_number, sensor_id, slot_state)
-                VALUES ($1, 4, $2, 'installed')",
-      event,
-      sensor
-    ),
+    {
+      run(
+        "INSERT INTO instruments.instrument_sensor_event_slots (event_id, slot_number, sensor_id, slot_state)
+                  VALUES ($1, 4, $2, 'installed')",
+        event,
+        sensor
+      )
+      run("SET CONSTRAINTS ALL IMMEDIATE")
+    },
     "currently assigned to multiple instrument slots"
   )
   run(
