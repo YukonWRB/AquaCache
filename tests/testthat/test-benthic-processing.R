@@ -1,10 +1,22 @@
 test_that("benthic field effort, processing portions and revisions preserve count scope", {
-  skip_if(Sys.getenv("AQUACACHE_TEST_BENTHIC") != "true", "Opt in to the benthic testdb fixture")
-  con <- AquaConnect(name = "testdb", host = "10.250.12.154", check = FALSE, silent = TRUE)
+  skip_if(
+    Sys.getenv("AQUACACHE_TEST_BENTHIC") != "true",
+    "Opt in to the benthic testdb fixture"
+  )
+  con <- AquaConnect(
+    name = "testdb",
+    host = "10.250.12.154",
+    check = FALSE,
+    silent = TRUE
+  )
   on.exit(DBI::dbDisconnect(con))
   query <- function(sql, ...) DBI::dbGetQuery(con, sql, ...)
   execute <- function(sql, ...) invisible(DBI::dbExecute(con, sql, ...))
-  stopifnot(query("SELECT current_database() = 'testdb' AND current_user = 'postgres' AS ok")$ok)
+  stopifnot(
+    query(
+      "SELECT current_database() = 'testdb' AND current_user = 'postgres' AS ok"
+    )$ok
+  )
   DBI::dbBegin(con)
   on.exit(DBI::dbRollback(con), add = TRUE, after = FALSE)
   expect_database_error <- function(sql, params, pattern) {
@@ -14,10 +26,16 @@ test_that("benthic field effort, processing portions and revisions preserve coun
       execute("RELEASE SAVEPOINT benthic_invalid_input")
     })
     statement <- DBI::dbSendStatement(con, sql)
-    expect_error(tryCatch({
-      DBI::dbBind(statement, params)
-      DBI::dbGetRowsAffected(statement)
-    }, finally = DBI::dbClearResult(statement)), pattern)
+    expect_error(
+      tryCatch(
+        {
+          DBI::dbBind(statement, params)
+          DBI::dbGetRowsAffected(statement)
+        },
+        finally = DBI::dbClearResult(statement)
+      ),
+      pattern
+    )
   }
 
   sample_ids <- query(
@@ -77,7 +95,8 @@ test_that("benthic field effort, processing portions and revisions preserve coun
        e.sampling_duration_s::int AS duration, e.field_mesh_um
      FROM discrete.benthic_count_portions p JOIN discrete.benthic_analyses a USING (analysis_id)
      JOIN discrete.benthic_sample_effort e USING (sample_id) JOIN public.units u ON u.unit_id=p.amount_unit_id
-     WHERE a.analysis_id=$1", params = list(mass)
+     WHERE a.analysis_id=$1",
+    params = list(mass)
   )
   expect_identical(mass_context$fraction, 0.25)
   expect_identical(mass_context$unit_name, "g")
@@ -85,17 +104,20 @@ test_that("benthic field effort, processing portions and revisions preserve coun
   expect_identical(mass_context$field_mesh_um, 400L)
   expect_database_error(
     "UPDATE discrete.benthic_count_portions SET amount_processed=101 WHERE analysis_id=$1",
-    list(mass), "violates check constraint"
+    list(mass),
+    "violates check constraint"
   )
 
   execute(
     "UPDATE discrete.benthic_count_portions SET portion_kind='subsample', fraction_basis='tray_cells',
        amount_processed=5, amount_available=30, target_count=500
-     WHERE analysis_id=$1 AND portion_no=1", params = list(fixed)
+     WHERE analysis_id=$1 AND portion_no=1",
+    params = list(fixed)
   )
   execute(
     "INSERT INTO discrete.benthic_count_portions (analysis_id,portion_no,portion_kind,portion_label)
-     VALUES ($1,2,'supplemental','Large/rare search')", params = list(fixed)
+     VALUES ($1,2,'supplemental','Large/rare search')",
+    params = list(fixed)
   )
   execute(
     "INSERT INTO discrete.benthic_taxon_counts (analysis_id,portion_no,taxon_id,reported_taxon_name,observed_count)
@@ -106,14 +128,16 @@ test_that("benthic field effort, processing portions and revisions preserve coun
   rollup <- query(
     "SELECT t.portion_no, p.portion_kind, p.target_count,t.total_observed_count::int AS total
      FROM discrete.benthic_taxon_totals t JOIN discrete.benthic_count_portions p USING (analysis_id,portion_no)
-     WHERE t.analysis_id=$1 ORDER BY t.portion_no", params = list(fixed)
+     WHERE t.analysis_id=$1 ORDER BY t.portion_no",
+    params = list(fixed)
   )
   expect_identical(rollup$portion_kind, c("subsample", "supplemental"))
   expect_identical(rollup$total, c(500L, 6L))
   expect_identical(rollup$target_count, c(500L, NA_integer_))
   review <- query(
     "SELECT portion_count::int, observed_row_count::int, single_portion_fraction_processed::float8
-     FROM discrete.benthic_analysis_review WHERE analysis_id=$1", params = list(fixed)
+     FROM discrete.benthic_analysis_review WHERE analysis_id=$1",
+    params = list(fixed)
   )
   expect_identical(review$portion_count, 2L)
   expect_identical(review$observed_row_count, 2L)
@@ -137,10 +161,14 @@ test_that("benthic field effort, processing portions and revisions preserve coun
      FROM discrete.benthic_taxon_totals WHERE analysis_id=$1 ORDER BY taxon_id",
     params = list(mass)
   )
-  expect_identical(mixed, data.frame(
-    taxon_id = c(taxon, child[["Counted"]], child[["Zero"]]),
-    direct = c(25L, 5L, 0L), total = c(30L, 5L, 0L)
-  ))
+  expect_identical(
+    mixed,
+    data.frame(
+      taxon_id = c(taxon, child[["Counted"]], child[["Zero"]]),
+      direct = c(25L, 5L, 0L),
+      total = c(30L, 5L, 0L)
+    )
+  )
 
   resolution <- query(
     "INSERT INTO discrete.benthic_reporting_resolutions (reporting_resolution)
@@ -149,21 +177,29 @@ test_that("benthic field effort, processing portions and revisions preserve coun
   )$reporting_resolution_id
   execute(
     "INSERT INTO discrete.benthic_reported_counts (analysis_id,reported_label,reported_count,reporting_resolution_id)
-     VALUES ($1,'Lab estimate',30,$2)", params = list(composite, resolution)
+     VALUES ($1,'Lab estimate',30,$2)",
+    params = list(composite, resolution)
   )
   resolution_name <- sprintf("Revised resolution test %s", Sys.getpid())
-  execute("UPDATE discrete.benthic_reporting_resolutions SET reporting_resolution=$1 WHERE reporting_resolution_id=$2",
-    params = list(resolution_name, resolution))
-  expect_identical(query(
-    "SELECT r.reporting_resolution FROM discrete.benthic_reported_counts c
+  execute(
+    "UPDATE discrete.benthic_reporting_resolutions SET reporting_resolution=$1 WHERE reporting_resolution_id=$2",
+    params = list(resolution_name, resolution)
+  )
+  expect_identical(
+    query(
+      "SELECT r.reporting_resolution FROM discrete.benthic_reported_counts c
      JOIN discrete.benthic_reporting_resolutions r USING (reporting_resolution_id) WHERE c.analysis_id=$1",
-    params = list(composite)
-  )$reporting_resolution, resolution_name)
+      params = list(composite)
+    )$reporting_resolution,
+    resolution_name
+  )
 
   execute("SET LOCAL ROLE admin")
   expect_database_error(
     "INSERT INTO discrete.benthic_analyses (sample_id,supersedes_analysis_id,review_of_analysis_id,analysis_kind)
-     VALUES ($1,$2,$2,'qc_recount')", list(samples[["fixed count"]], fixed), "benthic_analyses_supersedes_kind_fkey"
+     VALUES ($1,$2,$2,'qc_recount')",
+    list(samples[["fixed count"]], fixed),
+    "benthic_analyses_supersedes_kind_fkey"
   )
   related <- query(
     "INSERT INTO discrete.benthic_analyses (sample_id,supersedes_analysis_id,review_of_analysis_id,analysis_kind,release_status)
@@ -175,11 +211,15 @@ test_that("benthic field effort, processing portions and revisions preserve coun
   qc <- related$analysis_id[related$analysis_kind == "qc_recount"]
   expect_database_error(
     "INSERT INTO discrete.benthic_analyses (sample_id,review_of_analysis_id,analysis_kind)
-     VALUES ($1,$2,'qc_recount')", list(samples[["fixed count"]], composite), "violates foreign key"
+     VALUES ($1,$2,'qc_recount')",
+    list(samples[["fixed count"]], composite),
+    "violates foreign key"
   )
   expect_database_error(
     "INSERT INTO discrete.benthic_analyses (sample_id,supersedes_analysis_id,release_status)
-     VALUES ($1,$2,'released')", list(samples[["composite"]], revision), "violates foreign key"
+     VALUES ($1,$2,'released')",
+    list(samples[["composite"]], revision),
+    "violates foreign key"
   )
   execute(
     "INSERT INTO discrete.benthic_taxon_counts (analysis_id,taxon_id,reported_taxon_name,observed_count)
@@ -187,67 +227,407 @@ test_that("benthic field effort, processing portions and revisions preserve coun
     params = list(revision, qc, taxon)
   )
   execute("SET LOCAL ROLE public_reader")
-  expect_identical(query(
-    "SELECT analysis_id FROM discrete.benthic_analyses WHERE sample_id=$1 ORDER BY analysis_id",
-    params = list(samples[["composite"]])
-  )$analysis_id, c(composite, qc))
-  expect_identical(query(
-    "SELECT analysis_id FROM discrete.benthic_analysis_review WHERE sample_id=$1 AND is_current",
-    params = list(samples[["composite"]])
-  )$analysis_id, composite)
-  expect_identical(query(
-    "SELECT e.grab_count, (t.total_observed_count/e.sampled_area_m2)::float8 AS density
+  expect_identical(
+    query(
+      "SELECT analysis_id FROM discrete.benthic_analyses WHERE sample_id=$1 ORDER BY analysis_id",
+      params = list(samples[["composite"]])
+    )$analysis_id,
+    c(composite, qc)
+  )
+  expect_identical(
+    query(
+      "SELECT analysis_id FROM discrete.benthic_analysis_review WHERE sample_id=$1 AND is_current",
+      params = list(samples[["composite"]])
+    )$analysis_id,
+    composite
+  )
+  expect_identical(
+    query(
+      "SELECT e.grab_count, (t.total_observed_count/e.sampled_area_m2)::float8 AS density
      FROM discrete.benthic_taxon_totals t JOIN discrete.benthic_analyses a USING (analysis_id)
      JOIN discrete.benthic_sample_effort e USING (sample_id) WHERE e.sample_id=$1",
-    params = list(samples[["composite"]])
-  ), data.frame(grab_count = 3L, density = 100))
+      params = list(samples[["composite"]])
+    ),
+    data.frame(grab_count = 3L, density = 100)
+  )
 
   execute("SET LOCAL ROLE admin")
-  execute("UPDATE discrete.benthic_analyses SET release_status='released' WHERE analysis_id=$1", params = list(revision))
+  execute(
+    "UPDATE discrete.benthic_analyses SET release_status='released' WHERE analysis_id=$1",
+    params = list(revision)
+  )
   execute("SET LOCAL ROLE public_reader")
-  expect_identical(query(
-    "SELECT t.analysis_id,t.total_observed_count::int AS total
+  expect_identical(
+    query(
+      "SELECT t.analysis_id,t.total_observed_count::int AS total
      FROM discrete.benthic_taxon_totals t JOIN discrete.benthic_analyses a USING (analysis_id)
-     WHERE a.sample_id=$1", params = list(samples[["composite"]])
-  ), data.frame(analysis_id = revision, total = 31L))
-  expect_identical(query(
-    "SELECT c.observed_count FROM discrete.benthic_taxon_counts c JOIN discrete.benthic_analyses a USING (analysis_id)
-     WHERE a.sample_id=$1 ORDER BY a.analysis_id", params = list(samples[["composite"]])
-  )$observed_count, c(30L, 31L, 29L))
+     WHERE a.sample_id=$1",
+      params = list(samples[["composite"]])
+    ),
+    data.frame(analysis_id = revision, total = 31L)
+  )
+  expect_identical(
+    query(
+      "SELECT c.observed_count FROM discrete.benthic_taxon_counts c JOIN discrete.benthic_analyses a USING (analysis_id)
+     WHERE a.sample_id=$1 ORDER BY a.analysis_id",
+      params = list(samples[["composite"]])
+    )$observed_count,
+    c(30L, 31L, 29L)
+  )
   execute("RESET ROLE")
   execute("SET CONSTRAINTS ALL IMMEDIATE")
 })
 
-test_that("the patch 76 ITIS reference includes regional names, untagged parents and synonym targets", {
-  skip_if(Sys.getenv("AQUACACHE_TEST_BENTHIC") != "true", "Opt in to the benthic testdb fixture")
-  con <- AquaConnect(name = "testdb", host = "10.250.12.154", check = FALSE, silent = TRUE)
+test_that("the freshwater seed installs the working catalogue and preserves local IDs", {
+  skip_if(
+    Sys.getenv("AQUACACHE_TEST_BENTHIC") != "true",
+    "Opt in to the benthic testdb fixture"
+  )
+  con <- AquaConnect(
+    name = "testdb",
+    host = "10.250.12.154",
+    check = FALSE,
+    silent = TRUE
+  )
   on.exit(DBI::dbDisconnect(con))
-  query <- function(sql) DBI::dbGetQuery(con, sql)
-  stopifnot(query("SELECT current_database() = 'testdb' AND current_user = 'postgres' AS ok")$ok)
+  query <- function(sql, ...) DBI::dbGetQuery(con, sql, ...)
+  execute <- function(sql, ...) invisible(DBI::dbExecute(con, sql, ...))
+  stopifnot(
+    query(
+      "SELECT current_database() = 'testdb' AND current_user = 'postgres' AS ok"
+    )$ok
+  )
+  DBI::dbBegin(con)
+  on.exit(DBI::dbRollback(con), add = TRUE, after = FALSE)
+
+  expect_true(
+    query(
+      "SELECT to_regclass('discrete.benthic_itis_reference') IS NULL
+       AND to_regclass('discrete.benthic_itis_synonyms') IS NULL
+       AND to_regclass('discrete.benthic_itis_name_candidates') IS NULL AS single_catalogue"
+    )$single_catalogue
+  )
+  directory <- system.file(
+    "patches",
+    "patch_76",
+    package = "AquaCache",
+    mustWork = TRUE
+  )
+  seed <- utils::read.csv(
+    file.path(directory, "benthic_taxa_seed.csv.gz"),
+    na.strings = ""
+  )
+  regional <- utils::read.csv(
+    file.path(directory, "benthic_regional_taxa_seed.csv.gz"),
+    na.strings = ""
+  )
+  matches <- utils::read.csv(
+    file.path(directory, "benthic_freshwater_seed_matches.csv.gz"),
+    na.strings = "",
+    fileEncoding = "UTF-8"
+  )
+  verified <- matches[!is.na(matches$itis_tsn), ]
+  expect_setequal(
+    verified$source,
+    c("CABIN", "EPA NRSA 2013-14", "EPA NLA 2022")
+  )
+  expect_length(unique(verified$itis_tsn), 2339L)
+  catalogue <- query("SELECT itis_tsn FROM discrete.benthic_taxa")$itis_tsn
+  expect_length(seed$itis_tsn, 3660L)
+  expect_length(regional$itis_tsn, 75736L)
+  expect_true(all(seed$itis_tsn %in% catalogue))
+  expect_true(all(regional$itis_tsn %in% catalogue))
+  expect_true(all(verified$itis_tsn %in% catalogue))
+
+  midge <- query(
+    "SELECT child.taxon_id, parent.taxon_name AS parent_name
+     FROM discrete.benthic_taxa child
+     JOIN discrete.benthic_taxa parent ON parent.taxon_id = child.parent_taxon_id
+     WHERE child.itis_tsn = 129978"
+  )
+  expect_identical(midge$parent_name, "Tanytarsini")
+  analysis_id <- query(
+    "INSERT INTO discrete.benthic_analyses (sample_id, release_status)
+     SELECT sample_id, 'released' FROM discrete.samples ORDER BY sample_id LIMIT 1
+     RETURNING analysis_id"
+  )$analysis_id
+  execute(
+    "INSERT INTO discrete.benthic_taxon_counts
+       (analysis_id, taxon_id, reported_taxon_name, observed_count) VALUES ($1, $2, 'Tanytarsus', 6)",
+    params = list(analysis_id, midge$taxon_id)
+  )
+  execute(
+    "UPDATE discrete.benthic_taxa SET itis_tsn = NULL WHERE taxon_id = $1",
+    params = list(midge$taxon_id)
+  )
+  AquaCache:::seed_benthic_taxa(con, seed)
+  expect_identical(
+    query(
+      "SELECT taxon_id FROM discrete.benthic_taxa WHERE itis_tsn = 129978"
+    )$taxon_id,
+    midge$taxon_id
+  )
+  expect_identical(
+    query(
+      "SELECT total_observed_count::int AS count
+     FROM discrete.benthic_taxon_totals JOIN discrete.benthic_taxa USING (taxon_id)
+     WHERE analysis_id = $1 AND itis_tsn = 127917",
+      params = list(analysis_id)
+    )$count,
+    6L
+  )
+})
+
+mock_benthic_itis_terms <- function(tsns) {
+  terms <- list(
+    "202423" = list(
+      tsn = "202423",
+      nameWInd = "Animalia",
+      kingdom = "Animalia",
+      rank = "Kingdom",
+      usage = "valid",
+      hierarchyTSN = "$202423$"
+    ),
+    "2000000001" = list(
+      tsn = "2000000001",
+      nameWInd = "Fixturegenus",
+      kingdom = "Animalia",
+      rank = "Genus",
+      usage = "valid",
+      parentTSN = "202423",
+      hierarchyTSN = "$202423$2000000001$"
+    ),
+    "2000000002" = list(
+      tsn = "2000000002",
+      nameWInd = "Fixturegenus validus",
+      kingdom = "Animalia",
+      rank = "Species",
+      usage = "valid",
+      parentTSN = "2000000001",
+      hierarchyTSN = "$202423$2000000001$2000000002$"
+    ),
+    "2000000003" = list(
+      tsn = "2000000003",
+      nameWInd = "Fixturegenus prior",
+      kingdom = "Animalia",
+      rank = "Species",
+      usage = "invalid",
+      acceptedTSN = "2000000002"
+    ),
+    "2000000004" = list(
+      tsn = "2000000004",
+      nameWInd = "Fixturegenus ambiguus",
+      kingdom = "Animalia",
+      rank = "Species",
+      usage = "invalid",
+      acceptedTSN = c("2000000001", "2000000002")
+    )
+  )
+  absent <- setdiff(tsns, names(terms))
+  if (length(absent)) {
+    stop("ITIS returned no record for TSN ", paste(absent, collapse = ", "))
+  }
+  terms[tsns]
+}
+
+test_that("ITIS verification checks identifiers, reported names and synonyms before write", {
+  local_mocked_bindings(
+    fetch_benthic_itis_terms = mock_benthic_itis_terms,
+    .package = "AquaCache"
+  )
+  accepted <- AquaCache:::verify_benthic_itis_taxa(data.frame(
+    itis_tsn = 2000000003L,
+    taxon_name = "Fixturegenus prior",
+    taxon_rank = "species"
+  ))
+  expect_identical(accepted$accepted_tsn, 2000000002L)
+  expect_setequal(
+    accepted$lineage$itis_tsn,
+    c(202423L, 2000000001L, 2000000002L)
+  )
+  expect_error(
+    addACBenthicTaxa(NULL, data.frame(itis_tsn = 2000000004L)),
+    "no single valid target"
+  )
+  expect_error(
+    addACBenthicTaxa(NULL, data.frame(itis_tsn = 2000000005L)),
+    "no record"
+  )
+  expect_error(
+    addACBenthicTaxa(NULL, data.frame(itis_tsn = 100.5)),
+    "positive integer"
+  )
+  expect_error(
+    addACBenthicTaxa(
+      NULL,
+      data.frame(
+        itis_tsn = 2000000002L,
+        taxon_name = "Different species"
+      )
+    ),
+    "name does not match"
+  )
+  expect_error(
+    addACBenthicTaxa(
+      NULL,
+      data.frame(
+        itis_tsn = 2000000002L,
+        taxon_rank = "genus"
+      )
+    ),
+    "rank does not match"
+  )
+  expect_error(
+    addACBenthicTaxa(NULL, data.frame(taxon_name = "Missing rank")),
+    "name and rank"
+  )
+})
+
+test_that("the bundled extract preserves offline TSNs and synonym decisions", {
+  snapshot <- AquaCache:::benthic_itis_snapshot()
+  expect_length(snapshot$names$itis_tsn, 133723L)
+  expect_length(unlist(snapshot$targets, use.names = FALSE), 11236L)
+  local_mocked_bindings(
+    fetch_benthic_itis_terms = function(...) stop("Unexpected ITIS request"),
+    .package = "AquaCache"
+  )
+  checked <- AquaCache:::verify_benthic_itis_taxa(data.frame(
+    itis_tsn = c(50847L, 54504L),
+    taxon_name = c("Hydra canadensis", " Dugesia   tigrina "),
+    taxon_rank = "species"
+  ))
+  expect_identical(checked$accepted_tsn, c(50847L, 1038742L))
+  expect_true(all(c(50845L, 202423L) %in% checked$lineage$itis_tsn))
+  expect_error(
+    addACBenthicTaxa(NULL, data.frame(itis_tsn = 609873L)),
+    "no single valid target"
+  )
+})
+
+test_that("the benthic import preview is read-only and reports candidate local IDs", {
+  skip_if(
+    Sys.getenv("AQUACACHE_TEST_BENTHIC") != "true",
+    "Opt in to the benthic testdb fixture"
+  )
+  con <- AquaConnect(
+    name = "testdb",
+    host = "10.250.12.154",
+    check = FALSE,
+    silent = TRUE
+  )
+  on.exit(DBI::dbDisconnect(con))
+  stopifnot(
+    DBI::dbGetQuery(con, "SELECT current_database() = 'testdb' AS ok")$ok
+  )
   DBI::dbExecute(con, "SET default_transaction_read_only = on")
   DBI::dbExecute(con, "SET ROLE public_reader")
+  preview <- previewACBenthicTaxa(
+    con,
+    data.frame(
+      itis_tsn = c(50847L, NA_integer_, 609873L, 2147483647L, 50847L),
+      taxon_name = c(
+        "Hydra canadensis",
+        " dugesia   TIGRINA ",
+        NA,
+        NA,
+        "Wrong name"
+      ),
+      taxon_rank = "species"
+    )
+  )
+  expect_identical(preview$input_row, c(1L, 2L, 3L, 3L, 4L, 5L))
+  expect_identical(preview$itis_tsn[1:2], c(50847L, 1038742L))
+  expect_true(all(!is.na(preview$taxon_id[1:2])))
+  expect_setequal(
+    preview$itis_tsn[preview$input_row == 3L],
+    c(102712L, 1093797L)
+  )
+  expect_identical(
+    preview$status,
+    c(
+      "matched",
+      "matched",
+      "ambiguous",
+      "ambiguous",
+      "requires_live_verification",
+      "name_or_rank_conflict"
+    )
+  )
+})
 
-  expect_identical(query(
-    "SELECT count(*)::int AS total,
-            count(*) FILTER (WHERE north_america OR canada OR alaska)::int AS regional,
-            count(*) FILTER (WHERE NOT north_america AND canada)::int AS canada_without_division,
-            count(*) FILTER (WHERE NOT north_america AND NOT canada AND alaska)::int AS only_alaska
-     FROM discrete.benthic_itis_reference"
-  ), data.frame(total = 132063L, regional = 110209L, canada_without_division = 239L, only_alaska = 44L))
-  expect_identical(query(
-    "SELECT parent.scientific_name, parent.north_america OR parent.canada OR parent.alaska AS tagged
-     FROM discrete.benthic_itis_reference child
-     JOIN discrete.benthic_itis_reference parent ON parent.itis_tsn = child.parent_tsn
-     WHERE child.scientific_name LIKE 'Ameletus %'
-       AND (child.north_america OR child.canada OR child.alaska)
-     GROUP BY parent.itis_tsn"
-  ), data.frame(scientific_name = "Ameletus", tagged = FALSE))
-  expect_identical(query(
-    "SELECT name.scientific_name FROM discrete.benthic_itis_synonyms syn
-     JOIN discrete.benthic_itis_reference name ON name.itis_tsn = syn.accepted_tsn
-     WHERE syn.synonym_tsn = 22148 ORDER BY syn.accepted_tsn"
-  )$scientific_name, c("Viola purpurea var. venosa", "Viola purpurea var. purpurea"))
-  expect_identical(query(
-    "SELECT count(*)::int AS total FROM discrete.benthic_itis_synonyms"
-  )$total, 11170L)
+test_that("the benthic importer adds verified and local entries atomically", {
+  skip_if(
+    Sys.getenv("AQUACACHE_TEST_BENTHIC") != "true",
+    "Opt in to the benthic testdb fixture"
+  )
+  con <- AquaConnect(
+    name = "testdb",
+    host = "10.250.12.154",
+    check = FALSE,
+    silent = TRUE
+  )
+  on.exit(DBI::dbDisconnect(con))
+  query <- function(sql) DBI::dbGetQuery(con, sql)
+  stopifnot(
+    query(
+      "SELECT current_database() = 'testdb' AND current_user = 'postgres' AS ok"
+    )$ok
+  )
+  DBI::dbBegin(con)
+  on.exit(DBI::dbRollback(con), add = TRUE, after = FALSE)
+  DBI::dbExecute(con, "SET LOCAL ROLE admin")
+
+  local_mocked_bindings(
+    fetch_benthic_itis_terms = function(...) stop("Unexpected ITIS request"),
+    .package = "AquaCache"
+  )
+  local <- data.frame(
+    taxon_name = "Lab morphotype test group",
+    taxon_rank = "informal group",
+    parent_taxon_id = query(
+      "SELECT taxon_id FROM discrete.benthic_taxa WHERE itis_tsn = 129978"
+    )$taxon_id
+  )
+  group <- addACBenthicTaxa(con, local)
+  expect_identical(group$itis_tsn, NA_integer_)
+  expect_identical(addACBenthicTaxa(con, local), group)
+  cached <- addACBenthicTaxa(con, data.frame(itis_tsn = c(50847L, 54504L)))
+  expect_identical(cached$itis_tsn, c(50847L, 1038742L))
+  expect_identical(
+    addACBenthicTaxa(con, data.frame(itis_tsn = cached$itis_tsn))$taxon_id,
+    cached$taxon_id
+  )
+  local_mocked_bindings(
+    fetch_benthic_itis_terms = mock_benthic_itis_terms,
+    .package = "AquaCache"
+  )
+  input <- data.frame(
+    itis_tsn = c(2000000003L, NA_integer_),
+    taxon_name = c("Fixturegenus prior", "Lab morphotype test group"),
+    taxon_rank = c("species", "unknown test rank"),
+    parent_taxon_id = c(NA_integer_, local$parent_taxon_id)
+  )
+  expect_error(addACBenthicTaxa(con, input), "Unknown benthic rank")
+  expect_equal(
+    nrow(query(
+      "SELECT taxon_id FROM discrete.benthic_taxa WHERE itis_tsn = 2000000002"
+    )),
+    0L
+  )
+
+  input$taxon_rank[[2L]] <- "informal group"
+  result <- addACBenthicTaxa(con, input)
+  expect_identical(result$submitted_itis_tsn, c(2000000003L, NA_integer_))
+  expect_identical(result$itis_tsn, c(2000000002L, NA_integer_))
+  expect_identical(result$taxon_id[[2L]], group$taxon_id)
+  expect_identical(addACBenthicTaxa(con, input), result)
+  expect_identical(
+    query(
+      "SELECT child.taxon_name, parent.itis_tsn AS parent_tsn
+     FROM discrete.benthic_taxa child
+     JOIN discrete.benthic_taxa parent ON parent.taxon_id = child.parent_taxon_id
+     WHERE child.itis_tsn = 2000000002"
+    ),
+    data.frame(taxon_name = "Fixturegenus validus", parent_tsn = 2000000001L)
+  )
 })

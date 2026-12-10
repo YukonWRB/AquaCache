@@ -37,7 +37,7 @@ COMMENT ON COLUMN discrete.benthic_taxa.taxon_name IS
 COMMENT ON COLUMN discrete.benthic_taxa.taxon_rank_id IS
   'Rank of the catalogue entry, referencing discrete.benthic_taxon_ranks.';
 COMMENT ON COLUMN discrete.benthic_taxa.itis_tsn IS
-  'Verified ITIS Taxonomic Serial Number when available. Lab-specific identifiers belong on the reported observation.';
+  'Optional ITIS Taxonomic Serial Number verified at catalogue import. Lab-defined or unresolved groups may leave it blank. Preserve lab-specific identifiers on the reported observation.';
 
 COMMENT ON TABLE discrete.benthic_analyses IS
   'One routine or quality-control lab result set for a discrete benthic sample. Record a correction as a new analysis linked to its predecessor.';
