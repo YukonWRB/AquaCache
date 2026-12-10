@@ -24,10 +24,14 @@ local({
       stop("Patch 76 requires a database at Patch 75.")
     }
 
-    # Also install the routing metadata when reapplying Patch 76.
+    # Shared forecast routing metadata is needed even without a forecast provider.
+    # Provider registration is handled separately from the numbered patch.
     forecast_adapters_sql <- system.file(
-      "patches", "patch_76", "forecast_adapters.sql",
-      package = "AquaCache", mustWork = TRUE
+      "patches",
+      "patch_76",
+      "forecast_adapters.sql",
+      package = "AquaCache",
+      mustWork = TRUE
     )
     DBI::dbExecute(
       con,
@@ -44,8 +48,11 @@ local({
            continuous.owners, continuous.qualifiers IN ACCESS EXCLUSIVE MODE"
       )
       preflight_sql <- system.file(
-        "patches", "patch_76", "annotation_preflight.sql",
-        package = "AquaCache", mustWork = TRUE
+        "patches",
+        "patch_76",
+        "annotation_preflight.sql",
+        package = "AquaCache",
+        mustWork = TRUE
       )
       DBI::dbExecute(
         con,
@@ -67,14 +74,20 @@ local({
       )
       if (nrow(unresolved) > 0L) {
         stop(
-          "Patch 76 found ", as.character(unresolved$total[[1L]]),
+          "Patch 76 found ",
+          as.character(unresolved$total[[1L]]),
           " annotation overlap(s) requiring review. Run patch_76/annotation_preflight.sql ",
           "on the target database to see all conflicts. First pairs:\n",
-          paste(sprintf(
-            "continuous.%s, series %s, row IDs %s (%s)",
-            unresolved$annotation_table, unresolved$timeseries_id,
-            unresolved$row_ids, unresolved$reason
-          ), collapse = "\n"),
+          paste(
+            sprintf(
+              "continuous.%s, series %s, row IDs %s (%s)",
+              unresolved$annotation_table,
+              unresolved$timeseries_id,
+              unresolved$row_ids,
+              unresolved$reason
+            ),
+            collapse = "\n"
+          ),
           call. = FALSE
         )
       }
@@ -768,151 +781,65 @@ local({
       )
 
       # Store the argument metadata used by AquaLink discovery and tests.
-      eccc_prognos_assignment_arguments <- function() {
-        user <- function(
-          name,
-          label,
-          help,
-          type = "character",
-          default = NULL,
-          choices = NULL,
-          advanced = FALSE
-        ) {
-          sourceAdapterArgument(
-            name,
-            "user",
-            help,
-            label = label,
-            value_type = type,
-            control = if (!is.null(choices)) {
-              "select"
-            } else if (type == "numeric") {
-              "numeric"
-            } else {
-              "text"
-            },
-            default = default,
-            choices = choices,
-            advanced = advanced
-          )
-        }
-        list(
-          user(
-            "model",
-            "PROGNOS model",
-            "Forecast model used for this series.",
-            default = "HRDPS",
-            choices = c("HRDPS", "RDPS", "GDPS")
-          ),
-          user(
-            "variable",
-            "Forecast variable",
-            "Use the variable code published by GeoMet.",
-            default = "AirTemp"
-          ),
-          user(
-            "prognos_station_id",
-            "PROGNOS station ID",
-            "Numeric station identifier published in the GeoMet forecast record."
-          ),
-          user(
-            "iata_id",
-            "Airport or station code",
-            "Optional alternative station identifier.",
-            advanced = TRUE
-          ),
-          user(
-            "wmo_id",
-            "WMO station ID",
-            "Optional alternative station identifier.",
-            advanced = TRUE
-          ),
-          user(
-            "data_provider",
-            "Station data provider",
-            "When using an alternate identifier, MSC selects Canadian station codes first.",
-            advanced = TRUE
-          ),
-          user(
-            "longitude",
-            "Station longitude",
-            "Longitude used to restrict and validate station matching.",
-            type = "numeric",
-            advanced = TRUE
-          ),
-          user(
-            "latitude",
-            "Station latitude",
-            "Latitude used to restrict and validate station matching.",
-            type = "numeric",
-            advanced = TRUE
-          ),
-          user(
-            "max_distance_km",
-            "Maximum station distance (km)",
-            "Maximum distance for station matching when coordinates are supplied.",
-            type = "numeric",
-            default = 10,
-            advanced = TRUE
-          ),
-          user(
-            "value_multiplier",
-            "Value multiplier",
-            "Multiplier applied before saving forecast values.",
-            type = "numeric",
-            default = 1,
-            advanced = TRUE
-          ),
-          user(
-            "value_offset",
-            "Value offset",
-            "Offset applied after the multiplier. For Kelvin to Celsius use -273.15.",
-            type = "numeric",
-            default = 0,
-            advanced = TRUE
-          )
-        )
-      }
-
       argument_updates <- list(
         downloadAquarius = list(
           login = sourceAdapterArgument(
-            "login", "environment",
+            "login",
+            "environment",
             "The function default reads AQUSER and AQPASS from the R environment.",
             test_input = "login"
           ),
           server = sourceAdapterArgument(
-            "server", "user",
+            "server",
+            "user",
             "Optional endpoint override. The function default reads AQSERVER from the R environment.",
-            label = "Aquarius server URL", value_type = "character",
-            control = "text", advanced = TRUE, test_input = "server"
+            label = "Aquarius server URL",
+            value_type = "character",
+            control = "text",
+            advanced = TRUE,
+            test_input = "server"
           )
         ),
         downloadRWIS = list(
           username = sourceAdapterArgument(
-            "username", "environment", "The fetcher reads rwisUser by default.",
+            "username",
+            "environment",
+            "The fetcher reads rwisUser by default.",
             test_input = "username"
           ),
           password = sourceAdapterArgument(
-            "password", "environment", "The fetcher reads rwisPass by default.",
+            "password",
+            "environment",
+            "The fetcher reads rwisPass by default.",
             test_input = "password"
           )
-        ),
-        downloadECCCPrognos = eccc_prognos_assignment_arguments()
+        )
       )
       # Update these descriptors and preserve any other stored arguments.
       capabilities <- getSourceAdapterCapabilities(
-        con, source_fx = names(argument_updates), data_domain = "continuous",
+        con,
+        source_fx = names(argument_updates),
+        data_domain = "continuous",
         enabled_only = FALSE
       )
       for (i in seq_len(nrow(capabilities))) {
         source_fx <- capabilities$source_fx[[i]]
         arguments <- capabilities$argument_schema[[i]]$arguments
         updates <- argument_updates[[source_fx]]
-        names(arguments) <- vapply(arguments, function(argument) argument$name, character(1))
-        arguments[vapply(updates, function(argument) argument$name, character(1))] <- updates
+        names(arguments) <- vapply(
+          arguments,
+          function(argument) argument$name,
+          character(1)
+        )
+        arguments[vapply(
+          updates,
+          function(argument) argument$name,
+          character(1)
+        )] <- updates
         registerSourceAdapterArguments(
-          con, source_fx = source_fx, data_domain = "continuous",
+          con,
+          source_fx = source_fx,
+          data_domain = "continuous",
           arguments = unname(arguments)
         )
       }
@@ -937,13 +864,28 @@ local({
 
     # These additions can also be applied to a database that already has the
     # patch 76 benthic tables, without rerunning the base table creation.
-    if (isTRUE(DBI::dbGetQuery(
-      con,
-      "SELECT to_regclass('discrete.benthic_analyses') IS NOT NULL AS installed"
-    )$installed)) {
-      for (file in c("benthic_rank_keys.sql", "benthic_reference_keys.sql",
-        "benthic_review.sql", "benthic_comments.sql", "benthic_itis_reference.sql")) {
-        path <- system.file("patches", "patch_76", file, package = "AquaCache", mustWork = TRUE)
+    if (
+      isTRUE(
+        DBI::dbGetQuery(
+          con,
+          "SELECT to_regclass('discrete.benthic_analyses') IS NOT NULL AS installed"
+        )$installed
+      )
+    ) {
+      for (file in c(
+        "benthic_rank_keys.sql",
+        "benthic_reference_keys.sql",
+        "benthic_review.sql",
+        "benthic_comments.sql",
+        "benthic_taxa_simplify.sql"
+      )) {
+        path <- system.file(
+          "patches",
+          "patch_76",
+          file,
+          package = "AquaCache",
+          mustWork = TRUE
+        )
         DBI::dbExecute(
           con,
           paste(readLines(path, warn = FALSE), collapse = "\n"),
@@ -951,25 +893,34 @@ local({
         )
       }
 
-      # The bundled snapshot makes the seed repeatable without network access.
-      if (isTRUE(DBI::dbGetQuery(
-        con, "SELECT NOT EXISTS (SELECT FROM discrete.benthic_itis_reference) AS needs_seed"
-      )$needs_seed)) {
-        for (table in c("benthic_itis_reference", "benthic_itis_synonyms")) {
-          path <- system.file(
-            "patches", "patch_76", paste0(table, ".csv.gz"),
-            package = "AquaCache", mustWork = TRUE
-          )
-          rows <- utils::read.csv(path, na.strings = "", fileEncoding = "UTF-8")
-          if (nrow(rows) == 0L) {
-            stop("Patch 76 contains an empty ITIS seed for ", table, ".")
-          }
-          DBI::dbAppendTable(con, DBI::Id(schema = "discrete", table = table), rows, copy = TRUE)
-        }
-        DBI::dbExecute(
-          con, "ANALYZE discrete.benthic_itis_reference, discrete.benthic_itis_synonyms"
-        )
+      # The bundled names and lineages were verified against the official
+      # ITIS release when building the seed. Database patches run offline.
+      seed <- utils::read.csv(
+        system.file(
+          "patches",
+          "patch_76",
+          "benthic_taxa_seed.csv.gz",
+          package = "AquaCache",
+          mustWork = TRUE
+        ),
+        na.strings = "",
+        fileEncoding = "UTF-8"
+      )
+      regional <- utils::read.csv(
+        system.file(
+          "patches",
+          "patch_76",
+          "benthic_regional_taxa_seed.csv.gz",
+          package = "AquaCache",
+          mustWork = TRUE
+        ),
+        na.strings = "",
+        fileEncoding = "UTF-8"
+      )
+      if (nrow(seed) == 0L || nrow(regional) == 0L) {
+        stop("Patch 76 has an empty benthic catalogue seed.")
       }
+      AquaCache:::seed_benthic_taxa(con, rbind(seed, regional))
     }
     patch_result
   })
