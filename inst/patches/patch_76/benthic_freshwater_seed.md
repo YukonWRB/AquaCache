@@ -60,12 +60,12 @@ Use `AquaCache::previewACBenthicTaxa()` to show candidate identifications for
 the mapped workbook TSN or name and rank. The preview retains the input row,
 the submitted and accepted TSNs, the canonical names and ranks, the parent
 names, and the existing local taxon IDs. Review ambiguous candidates and use
-the chosen valid TSN on upload. Rows outside the offline extract can
+the chosen valid TSN on upload. Rows outside the database lookup can
 proceed to live verification at import.
 
 Use `AquaCache::addACBenthicTaxa()` on a patched database. A supplied TSN is
-checked against the official bundled extract or live ITIS for TSNs outside
-that extract before catalogue rows are written.
+checked against the database lookup or live ITIS for TSNs outside
+that lookup before catalogue rows are written.
 A synonym with one valid target uses that target's TSN. Each returned result
 includes the submitted TSN, the stored TSN, and the local `taxon_id`.
 Supplied names and ranks are checked when present. Local groups can be entered
@@ -80,10 +80,16 @@ AquaCache::addACBenthicTaxa(con, data.frame(
 ))
 ```
 
-The two compressed lookup files preserve the 133,723 names and 11,236
-synonym links from the earlier ITIS reference and synonym tables. They
-support offline lookup and verification without additional database tables.
-PostgreSQL enforces unique, positive TSNs when supplied.
+Patch 76 loads the two bundled lookup files into
+`discrete.benthic_itis_reference` (610,401 names) and
+`discrete.benthic_itis_synonyms` (145,829 links).
+The lookup follows worldwide ITIS Animalia lineages outside Vertebrata.
+It includes linked synonyms even when ITIS supplies no parent for the
+synonym, all their accepted targets, and the required parent lineages.
+The local catalogue stores
+the taxon IDs used by observations. PostgreSQL enforces unique, positive
+catalogue TSNs when supplied, and a refresh of the lookup preserves local
+taxa and their observation links.
 
 A workbook upload can follow the discrete water quality flow. Map the
 source columns and review the taxon and sample matches before writing.
@@ -91,14 +97,53 @@ Record the chosen local `taxon_id` on each count, preserve the original lab
 label and code, and link the original workbook using the sample document
 and import-run workflow.
 
+## Check for a new ITIS release
+
+`AquaCache::syncACBenthicITIS(con, refresh = FALSE)` returns cached status
+from one database query when a successful check is less than seven days old.
+It is suitable for a module-load status check. When a check is due, a
+maintenance connection can fetch the small published ITIS checksum file.
+A reader connection returns `maintenance_connection_required` when a due
+check needs to be delegated.
+
+Use `AquaCache::syncACBenthicITIS(con)` on a maintenance connection to detect
+and install a changed release. The function verifies the published checksum
+before extracting the worldwide lookup from the SQLite archive. A database lock
+prevents concurrent syncs, and the active release changes in one transaction.
+Failed upstream checks retry after one day and failed refreshes after one hour.
+
+`information.version_info` records the installed release date, checksum,
+and lookup scope, plus the last available checksum. The scope distinguishes
+an older regional installation from the worldwide lookup for the same
+ITIS release. `information.internal_status` records ITIS
+check attempts, successful checks, refresh attempts, and successful syncs.
+The [ITIS downloads page](https://www.itis.gov/downloads/index.html) publishes
+the archive and checksum file.
+
 ## Rebuild the bundled seed
 
 Download the 11 CABIN benthic CSVs and the two EPA lists into one folder and
-unpack the specified ITIS release. From this directory, run the command below.
+unpack the specified ITIS release. Rebuild the local catalogue seed from
+this directory.
 
 ```text
 python -B build_benthic_freshwater_seed.py path/to/ITIS.sqlite path/to/source-files --habitat-review benthic_freshwater_habitat_review.csv
 python -B build_benthic_itis_import.py path/to/ITIS.sqlite
+```
+
+Rebuild the worldwide lookup from the AquaCache repository root using the
+same extractor as the release synchronizer.
+
+```r
+pkgload::load_all(".", quiet = TRUE)
+release <- AquaCache:::read_benthic_itis_archive(
+  "path/to/itisSqlite.zip", "9b79d765c093d7f877aa1bbe1160f63b"
+)
+directory <- file.path("inst", "patches", "patch_76")
+data.table::fwrite(release$names, file.path(directory, "benthic_itis_names.csv.gz"),
+  compress = "gzip", encoding = "UTF-8")
+data.table::fwrite(release$synonyms, file.path(directory, "benthic_itis_synonyms.csv.gz"),
+  compress = "gzip")
 ```
 
 SHA-256 values for the CABIN and EPA inputs used for this build are listed below.

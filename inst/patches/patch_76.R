@@ -876,8 +876,7 @@ local({
         "benthic_rank_keys.sql",
         "benthic_reference_keys.sql",
         "benthic_review.sql",
-        "benthic_comments.sql",
-        "benthic_taxa_simplify.sql"
+        "benthic_comments.sql"
       )) {
         path <- system.file(
           "patches",
@@ -921,6 +920,7 @@ local({
         stop("Patch 76 has an empty benthic catalogue seed.")
       }
       AquaCache:::seed_benthic_taxa(con, rbind(seed, regional))
+      AquaCache:::install_benthic_itis_reference(con)
     }
     patch_result
   })
