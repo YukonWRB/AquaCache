@@ -1,7 +1,7 @@
 #' Import benthic taxa with optional ITIS verification
 #'
 #' Supplied ITIS Taxonomic Serial Numbers (TSNs) are checked against the
-#' bundled ITIS extract. TSNs outside the extract are checked with the public
+#' database ITIS reference. TSNs outside the reference are checked with the public
 #' ITIS service before the catalogue is written. A synonym with one valid
 #' target uses that target's TSN. The import adds missing ancestors and
 #' reuses existing catalogue IDs. A taxon with no TSN can be added using a
@@ -45,7 +45,7 @@ addACBenthicTaxa <- function(con, taxa) {
 
   submitted <- taxa$itis_tsn
   if (any(!local)) {
-    verified <- verify_benthic_itis_taxa(taxa[!local, ])
+    verified <- verify_benthic_itis_taxa(taxa[!local, ], con)
     taxa$itis_tsn[!local] <- verified$accepted_tsn
   }
   taxa$input_row <- seq_len(nrow(taxa))
@@ -271,14 +271,19 @@ fetch_benthic_itis_terms <- function(tsns) {
   result
 }
 
-verify_benthic_itis_taxa <- function(taxa) {
-  available <- taxa$itis_tsn %in% benthic_itis_snapshot()$names$itis_tsn
+verify_benthic_itis_taxa <- function(taxa, con = NULL) {
+  snapshot <- if (is.null(con)) {
+    benthic_itis_snapshot()
+  } else {
+    benthic_itis_lookup(con, taxa$itis_tsn)
+  }
+  available <- taxa$itis_tsn %in% snapshot$names$itis_tsn
   accepted <- integer(nrow(taxa))
   evidence <- list()
   for (offline in intersect(c(TRUE, FALSE), available)) {
     selected <- available == offline
     fetch <- if (offline) {
-      snapshot_benthic_itis_terms
+      function(tsns) snapshot_benthic_itis_terms(tsns, snapshot)
     } else {
       fetch_benthic_itis_terms
     }

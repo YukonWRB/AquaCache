@@ -17,7 +17,7 @@ A data frame with one row for each candidate and an explicit status
 for each input. SQL writes are deferred to \code{addACBenthicTaxa()}.
 }
 \description{
-Search the bundled official ITIS extract by TSN or by exact scientific name,
+Search the database ITIS reference by TSN or by exact scientific name,
 including synonyms. Multiple candidates remain visible for review. The
 preview retains the input row number and returns existing local taxon IDs
 when available. A TSN outside the snapshot needs live verification on

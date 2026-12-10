@@ -15,35 +15,88 @@ benthic_itis_snapshot <- local({
       names <- utils::read.csv(
         file.path(directory, "benthic_itis_names.csv.gz"),
         na.strings = "",
-        fileEncoding = "UTF-8"
+        encoding = "UTF-8"
       )
       links <- utils::read.csv(file.path(
         directory,
         "benthic_itis_synonyms.csv.gz"
       ))
-      snapshot <<- list(
-        names = names,
-        name_key = normalize_benthic_itis_name(names$taxon_name),
-        plain_key = normalize_benthic_itis_name(names$name_without_rank),
-        parent_row = match(names$parent_tsn, names$itis_tsn),
-        targets = split(links$accepted_tsn, links$synonym_tsn)
+      snapshot <<- index_benthic_itis_names(
+        names,
+        split(links$accepted_tsn, links$synonym_tsn)
       )
     }
     snapshot
   }
 })
 
-snapshot_benthic_itis_terms <- function(tsns) {
+index_benthic_itis_names <- function(records, targets) {
+  list(
+    names = records,
+    name_key = normalize_benthic_itis_name(records$taxon_name),
+    plain_key = normalize_benthic_itis_name(records$name_without_rank),
+    parent_row = match(records$parent_tsn, records$itis_tsn),
+    targets = targets
+  )
+}
+
+benthic_itis_lookup <- function(con, tsns, scientific_names = character()) {
+  tsns <- unique(tsns[!is.na(tsns)])
+  records <- DBI::dbGetQuery(
+    con,
+    "WITH RECURSIVE search_names AS (
+       SELECT ARRAY(SELECT jsonb_array_elements_text($2::jsonb)) AS keys
+     ), requested AS (
+       SELECT itis_tsn FROM discrete.benthic_itis_reference WHERE itis_tsn = ANY($1::integer[])
+       UNION
+       SELECT itis_tsn FROM discrete.benthic_itis_reference
+       WHERE lower(regexp_replace(btrim(scientific_name), '[[:space:]]+', ' ', 'g')) = ANY((SELECT keys FROM search_names)::text[])
+       UNION
+       SELECT itis_tsn FROM discrete.benthic_itis_reference
+       WHERE lower(regexp_replace(btrim(name_without_rank), '[[:space:]]+', ' ', 'g')) = ANY((SELECT keys FROM search_names)::text[])
+     ), needed(itis_tsn) AS (
+       SELECT itis_tsn FROM requested
+       UNION
+       SELECT related.itis_tsn FROM needed n
+       JOIN LATERAL (
+         SELECT parent_tsn AS itis_tsn FROM discrete.benthic_itis_reference r
+         WHERE r.itis_tsn = n.itis_tsn AND parent_tsn IS NOT NULL
+         UNION ALL
+         SELECT accepted_tsn FROM discrete.benthic_itis_synonyms s WHERE s.synonym_tsn = n.itis_tsn
+       ) related ON true
+     )
+     SELECT r.itis_tsn, r.parent_tsn, r.scientific_name AS taxon_name, r.name_without_rank,
+       r.kingdom, r.taxon_rank, r.name_usage, r.invertebrate,
+       coalesce((SELECT string_agg(s.accepted_tsn::text, ',' ORDER BY s.accepted_tsn)
+                 FROM discrete.benthic_itis_synonyms s WHERE s.synonym_tsn = r.itis_tsn), '') AS accepted
+     FROM needed n JOIN discrete.benthic_itis_reference r USING (itis_tsn)
+     ORDER BY r.itis_tsn",
+    params = list(
+      paste0("{", paste(tsns, collapse = ","), "}"),
+      as.character(jsonlite::toJSON(scientific_names))
+    )
+  )
+  targets <- stats::setNames(
+    lapply(strsplit(records$accepted, ",", fixed = TRUE), as.integer),
+    as.character(records$itis_tsn)
+  )
+  records$accepted <- NULL
+  index_benthic_itis_names(records, targets)
+}
+
+snapshot_benthic_itis_terms <- function(
+  tsns,
+  snapshot = benthic_itis_snapshot()
+) {
   tsns <- unique(as.character(tsns))
   if (!length(tsns)) {
     return(list())
   }
-  snapshot <- benthic_itis_snapshot()
   names <- snapshot$names
   rows <- match(as.integer(tsns), names$itis_tsn)
   if (anyNA(rows)) {
     stop(
-      "The bundled ITIS extract lacks a required lineage or synonym target.",
+      "The ITIS reference lacks a required lineage or synonym target.",
       call. = FALSE
     )
   }
@@ -55,7 +108,7 @@ snapshot_benthic_itis_terms <- function(tsns) {
       while (!is.na(ancestor)) {
         if (ancestor %in% path) {
           stop(
-            "The bundled ITIS extract has a cyclic lineage for TSN ",
+            "The ITIS reference has a cyclic lineage for TSN ",
             tsn,
             ".",
             call. = FALSE
@@ -86,7 +139,7 @@ snapshot_benthic_itis_terms <- function(tsns) {
 
 #' Preview ITIS identifications in benthic import rows
 #'
-#' Search the bundled official ITIS extract by TSN or by exact scientific name,
+#' Search the database ITIS reference by TSN or by exact scientific name,
 #' including synonyms. Multiple candidates remain visible for review. The
 #' preview retains the input row number and returns existing local taxon IDs
 #' when available. A TSN outside the snapshot needs live verification on
@@ -115,11 +168,11 @@ previewACBenthicTaxa <- function(con, taxa) {
   if (nrow(taxa) == 0L) {
     return(results)
   }
-  snapshot <- benthic_itis_snapshot()
-  names <- snapshot$names
   normalized <- normalize_benthic_itis_name(taxa$taxon_name)
-  tsn_rows <- match(taxa$itis_tsn, names$itis_tsn)
   search <- unique(normalized[is.na(taxa$itis_tsn) & !is.na(normalized)])
+  snapshot <- benthic_itis_lookup(con, taxa$itis_tsn, search)
+  names <- snapshot$names
+  tsn_rows <- match(taxa$itis_tsn, names$itis_tsn)
   candidates_by_name <- list()
   if (length(search)) {
     first <- which(snapshot$name_key %in% search)

@@ -23,7 +23,7 @@ A data frame in input order with the local \code{taxon_id}, the
 }
 \description{
 Supplied ITIS Taxonomic Serial Numbers (TSNs) are checked against the
-bundled ITIS extract. TSNs outside the extract are checked with the public
+database ITIS reference. TSNs outside the reference are checked with the public
 ITIS service before the catalogue is written. A synonym with one valid
 target uses that target's TSN. The import adds missing ancestors and
 reuses existing catalogue IDs. A taxon with no TSN can be added using a

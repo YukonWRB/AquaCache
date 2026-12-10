@@ -302,10 +302,14 @@ test_that("the freshwater seed installs the working catalogue and preserves loca
 
   expect_true(
     query(
-      "SELECT to_regclass('discrete.benthic_itis_reference') IS NULL
-       AND to_regclass('discrete.benthic_itis_synonyms') IS NULL
-       AND to_regclass('discrete.benthic_itis_name_candidates') IS NULL AS single_catalogue"
-    )$single_catalogue
+      "SELECT to_regclass('discrete.benthic_itis_reference') IS NOT NULL
+       AND to_regclass('discrete.benthic_itis_synonyms') IS NOT NULL
+       AND NOT EXISTS (
+         SELECT 1 FROM pg_constraint
+         WHERE conrelid = 'discrete.benthic_taxa'::regclass
+           AND confrelid = 'discrete.benthic_itis_reference'::regclass
+       ) AS independent_lookup"
+    )$independent_lookup
   )
   directory <- system.file(
     "patches",
@@ -483,10 +487,12 @@ test_that("ITIS verification checks identifiers, reported names and synonyms bef
   )
 })
 
-test_that("the bundled extract preserves offline TSNs and synonym decisions", {
+test_that("the bundled worldwide lookup preserves offline TSNs and synonyms", {
   snapshot <- AquaCache:::benthic_itis_snapshot()
-  expect_length(snapshot$names$itis_tsn, 133723L)
-  expect_length(unlist(snapshot$targets, use.names = FALSE), 11236L)
+  expect_length(snapshot$names$itis_tsn, 610401L)
+  expect_length(unlist(snapshot$targets, use.names = FALSE), 145829L)
+  expect_true(all(snapshot$names$parent_tsn[!is.na(snapshot$names$parent_tsn)] %in%
+    snapshot$names$itis_tsn))
   local_mocked_bindings(
     fetch_benthic_itis_terms = function(...) stop("Unexpected ITIS request"),
     .package = "AquaCache"
@@ -498,10 +504,99 @@ test_that("the bundled extract preserves offline TSNs and synonym decisions", {
   ))
   expect_identical(checked$accepted_tsn, c(50847L, 1038742L))
   expect_true(all(c(50845L, 202423L) %in% checked$lineage$itis_tsn))
+  worldwide <- AquaCache:::verify_benthic_itis_taxa(data.frame(
+    itis_tsn = c(206451L, 46973L),
+    taxon_name = c("Gammarus pulex", "Sycon compactum"),
+    taxon_rank = "species"
+  ))
+  expect_identical(worldwide$accepted_tsn, c(206451L, 46972L))
+  expect_true(all(c(93773L, 46969L, 202423L) %in% worldwide$lineage$itis_tsn))
   expect_error(
     addACBenthicTaxa(NULL, data.frame(itis_tsn = 609873L)),
     "no single valid target"
   )
+})
+
+test_that("a fresh ITIS check uses one database read and skips the network", {
+  checked <- as.POSIXct("2026-12-08 12:00:00", tz = "UTC")
+  state <- data.frame(
+    now = checked + 60,
+    installed_release = "2026-11-23",
+    installed_checksum = "installed",
+    installed_scope = "worldwide invertebrates",
+    available_checksum = "installed",
+    last_check = checked,
+    last_attempt = checked,
+    last_refresh_attempt = as.POSIXct(NA),
+    can_check = FALSE,
+    can_refresh = FALSE
+  )
+  reads <- 0L
+  local_mocked_bindings(
+    read_benthic_itis_status = function(con) {
+      reads <<- reads + 1L
+      state
+    },
+    itis_published_checksum = function() stop("Unexpected checksum request"),
+    download_benthic_itis_release = function(...) {
+      stop("Unexpected archive download")
+    },
+    .package = "AquaCache"
+  )
+  expect_identical(syncACBenthicITIS(NULL, refresh = FALSE)$status, "current")
+  expect_identical(reads, 1L)
+  state$installed_scope <- NA_character_
+  expect_identical(syncACBenthicITIS(NULL, refresh = FALSE)$status, "update_available")
+  expect_identical(reads, 2L)
+  state$installed_scope <- "worldwide invertebrates"
+  state$available_checksum <- "newer"
+  expect_identical(
+    syncACBenthicITIS(NULL, refresh = FALSE)$status,
+    "update_available"
+  )
+  expect_identical(reads, 3L)
+  state$now <- checked + 8 * 86400
+  expect_identical(
+    syncACBenthicITIS(NULL, refresh = FALSE)$status,
+    "maintenance_connection_required"
+  )
+})
+
+test_that("a failed upstream ITIS check preserves the installed release and defers retries", {
+  checked <- as.POSIXct("2026-12-01 12:00:00", tz = "UTC")
+  state <- data.frame(
+    now = checked + 8 * 86400,
+    installed_release = "2026-11-23",
+    installed_checksum = "installed",
+    installed_scope = "worldwide invertebrates",
+    available_checksum = "installed",
+    last_check = checked,
+    last_attempt = checked,
+    last_refresh_attempt = as.POSIXct(NA),
+    can_check = TRUE,
+    can_refresh = TRUE
+  )
+  local_mocked_bindings(
+    read_benthic_itis_status = function(con) state,
+    dbTransCheck = function(con) FALSE,
+    advisory_lock_acquire = function(...) TRUE,
+    advisory_lock_release = function(...) TRUE,
+    log_benthic_itis_event = function(con, event) {
+      expect_identical(event, "last_benthic_itis_check_attempt")
+      state$last_attempt <<- state$now
+    },
+    itis_published_checksum = function() stop("ITIS unavailable"),
+    download_benthic_itis_release = function(...) {
+      stop("Unexpected archive download")
+    },
+    .package = "AquaCache"
+  )
+  failed <- syncACBenthicITIS(NULL)
+  expect_identical(failed$status, "check_failed")
+  expect_identical(failed$installed_checksum, "installed")
+  expect_identical(failed$last_check, checked)
+  expect_identical(failed$message, "ITIS unavailable")
+  expect_identical(syncACBenthicITIS(NULL)$status, "check_deferred")
 })
 
 test_that("the benthic import preview is read-only and reports candidate local IDs", {
@@ -553,6 +648,17 @@ test_that("the benthic import preview is read-only and reports candidate local I
       "name_or_rank_conflict"
     )
   )
+
+  worldwide <- previewACBenthicTaxa(
+    con,
+    data.frame(
+      taxon_name = c("Gammarus pulex", "Sycon compactum", "Homo sapiens"),
+      taxon_rank = "species"
+    )
+  )
+  expect_identical(worldwide$status, c("matched", "matched", "unmatched_name"))
+  expect_identical(worldwide$itis_tsn, c(206451L, 46972L, NA_integer_))
+  expect_identical(worldwide$parent_name[1:2], c("Gammarus", "Scypha"))
 })
 
 test_that("the benthic importer adds verified and local entries atomically", {
