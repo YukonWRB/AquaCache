@@ -661,6 +661,10 @@ synchronize_continuous <- function(
     }
 
     apply_remote_attributes <- function(write_remote) {
+      # A mismatch can consist only of database rows after the last remote observation.
+      if (nrow(write_remote) == 0L) {
+        return(invisible(NULL))
+      }
       if ("owner" %in% names(write_remote)) {
         adjust_owner(
           con,

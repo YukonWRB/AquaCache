@@ -1239,7 +1239,7 @@ test_that("getNewContinuous passes current source_fx_args to downloadECCCwxMinut
 test_that("getNewContinuous leaves daily refresh to database triggers", {
   captured <- new.env(parent = emptyenv())
   tsid <- 1323L
-  new_rows <- data.frame(
+  new_rows <- data.table::data.table(
     datetime = as.POSIXct(
       c(
         "2026-01-03 12:00:00",
@@ -1248,7 +1248,8 @@ test_that("getNewContinuous leaves daily refresh to database triggers", {
       ),
       tz = "UTC"
     ),
-    value = c(1, 2, 3)
+    value = c(1, 2, 3),
+    period = c(NA_character_, "PT1H", NA_character_)
   )
 
   local_mocked_bindings(
@@ -1288,6 +1289,8 @@ test_that("getNewContinuous leaves daily refresh to database triggers", {
     .package = "DBI"
   )
 
+  # Exercise the worker when data.table falls back to data.frame subsetting.
+  local_mocked_bindings(cedta = function(...) FALSE, .package = "data.table")
   result <- getNewContinuous(
     con = structure(list(), class = "mock_con"),
     timeseries_id = tsid,
@@ -1296,5 +1299,7 @@ test_that("getNewContinuous leaves daily refresh to database triggers", {
 
   expect_equal(captured$table, "continuous.measurements_continuous")
   expect_equal(min(captured$value$datetime), min(new_rows$datetime))
+  expect_named(captured$value, c("datetime", "value", "timeseries_id", "imputed", "period"))
+  expect_identical(captured$value$period, c("PT0S", "PT1H", "PT0S"))
   expect_true(tsid %in% result$timeseries_id)
 })

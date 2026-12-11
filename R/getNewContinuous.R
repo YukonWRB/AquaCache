@@ -886,7 +886,8 @@ getNewContinuous <- function(
         measurement_columns <- c(measurement_columns, "period")
       }
       ts <- if (data.table::is.data.table(ts)) {
-        ts[, ..measurement_columns]
+        # Explicit selection also works when data.table uses data.frame subsetting.
+        ts[, measurement_columns, with = FALSE]
       } else {
         ts[, measurement_columns, drop = FALSE]
       }
