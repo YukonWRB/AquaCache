@@ -618,7 +618,10 @@ synchronize_continuous <- function(
         withCallingHandlers(
           {
             write_fx()
-            validate_annotation_overlaps(con, c("grades", "approvals", "qualifiers", "owners", "contributors"))
+            validate_annotation_overlaps(
+              con,
+              c("grades", "approvals", "qualifiers", "owners", "contributors")
+            )
           },
           warning = function(w) {
             stop(structure(
@@ -747,10 +750,7 @@ synchronize_continuous <- function(
       {
         if (!transmission_runs_finalized) {
           try(
-            utils::getFromNamespace(
-              "transmission_fail_import_runs",
-              "AquaCache"
-            )(
+            transmission_fail_import_runs(
               con = con,
               transmission_import_run_ids = transmission_import_run_ids,
               workflow = "synchronize_continuous"
@@ -766,10 +766,7 @@ synchronize_continuous <- function(
         transmission_runs_finalized <<- TRUE
         return(invisible(0L))
       }
-      utils::getFromNamespace(
-        "transmission_finalize_import_runs",
-        "AquaCache"
-      )(
+      transmission_finalize_import_runs(
         con = con,
         transmission_import_run_ids = transmission_import_run_ids,
         measurements_inserted = measurements_inserted,
@@ -881,7 +878,7 @@ synchronize_continuous <- function(
         finalize_transmission_runs(0L)
         # apply_remote_attributes() replaced unprotected qualifiers over the
         # remote span, graded ones included: re-apply the QC rules.
-        utils::getFromNamespace("grade_after_import_if_data", "AquaCache")(
+        grade_after_import_if_data(
           con,
           tsid,
           attribute_remote$datetime
@@ -1132,7 +1129,7 @@ synchronize_continuous <- function(
         )
         finalize_transmission_runs(measurements_inserted)
         # Re-apply the QC rules from the start of the rewritten span.
-        utils::getFromNamespace("grade_after_import", "AquaCache")(
+        grade_after_import(
           con,
           tsid,
           from = cutoff
@@ -1156,7 +1153,7 @@ synchronize_continuous <- function(
         finalize_transmission_runs(0L)
         # Qualifiers were rewritten from the remote (UNK where it has none),
         # even with no value mismatch: re-apply the QC rules.
-        utils::getFromNamespace("grade_after_import_if_data", "AquaCache")(
+        grade_after_import_if_data(
           con,
           tsid,
           attribute_remote$datetime
@@ -1257,8 +1254,7 @@ synchronize_continuous <- function(
 
     cl <- parallel::makeCluster(n.cores)
     on.exit(parallel::stopCluster(cl), add = TRUE)
-    parallel::clusterExport(
-      cl,
+    run_worker_group <- bind_continuous_worker(
       c(
         "all_timeseries",
         "adapter_capabilities",
@@ -1266,13 +1262,8 @@ synchronize_continuous <- function(
         "grade_unknown",
         "qualifier_unknown",
         "start_datetime",
-        "dbName",
-        "dbHost",
-        "dbPort",
-        "dbUser",
-        "dbPass",
-        "task_groups",
-        "source_adapter_args_decode"
+        "from_storage",
+        "end_datetime"
       ),
       envir = environment()
     )
@@ -1315,81 +1306,36 @@ synchronize_continuous <- function(
           )
         }
       }
-      opts <- list(progress = progress)
-
-      updated <- foreach::foreach(
-        i = seq_along(task_groups),
-        .packages = c(
-          "DBI",
-          "jsonlite",
-          "lubridate",
-          "AquaCache",
-          "data.table",
-          "utils"
-        ),
-        .options.snow = opts,
-        .combine = rbind,
-        .errorhandling = "pass"
-      ) %dopar%
-        {
-          parcon <- NULL
-          tryCatch(
-            {
-              parcon <- AquaCache::AquaConnect(
-                name = dbName,
-                host = dbHost,
-                port = dbPort,
-                username = dbUser,
-                password = dbPass,
-                silent = TRUE
-              )
-              run_worker_group(task_groups[[i]], con = parcon, parallel = TRUE)
-            },
-            finally = {
-              # Close the connection if it was opened in this iteration
-              if (!is.null(parcon)) {
-                DBI::dbDisconnect(parcon)
-              }
-            }
-          )
-        }
-    } else {
-      updated <- foreach::foreach(
-        i = seq_along(task_groups),
-        .packages = c(
-          "DBI",
-          "jsonlite",
-          "lubridate",
-          "AquaCache",
-          "data.table",
-          "utils"
-        ),
-        .combine = rbind,
-        .errorhandling = "pass"
-      ) %dopar%
-        {
-          parcon <- NULL
-          tryCatch(
-            {
-              parcon <- AquaCache::AquaConnect(
-                name = dbName,
-                host = dbHost,
-                port = dbPort,
-                username = dbUser,
-                password = dbPass,
-                silent = TRUE
-              )
-              run_worker_group(task_groups[[i]], con = parcon, parallel = TRUE)
-            },
-            finally = {
-              # Close the connection if it was opened in this iteration
-              if (!is.null(parcon)) {
-                DBI::dbDisconnect(parcon)
-              }
-            }
-          )
-        }
     }
+    opts <- if (interactive()) list(progress = progress) else list()
+    updated <- foreach::foreach(
+      i = seq_along(task_groups),
+      .packages = c(
+        "DBI",
+        "jsonlite",
+        "lubridate",
+        "AquaCache",
+        "data.table",
+        "utils"
+      ),
+      .options.snow = opts,
+      .combine = rbind,
+      .errorhandling = "pass"
+    ) %dopar%
+      {
+        parcon <- AquaCache::AquaConnect(
+          name = dbName,
+          host = dbHost,
+          port = dbPort,
+          username = dbUser,
+          password = dbPass,
+          silent = TRUE
+        )
+        tryCatch(
+          run_worker_group(task_groups[[i]], con = parcon, parallel = TRUE),
+          finally = DBI::dbDisconnect(parcon)
+        )
+      }
   } else {
     # Not parallel
     message(

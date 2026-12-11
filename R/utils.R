@@ -7,6 +7,33 @@
 #' @export
 fmt <- function(x) format(x, tz = "UTC", format = "%Y-%m-%d %H:%M:%S")
 
+#' Bind a continuous import worker to the AquaCache namespace
+#'
+#' @param data_names Names of values needed by the worker.
+#' @param envir Import call frame containing those values and the worker functions.
+#' @return The group runner with an environment containing only its inputs and
+#'   local helpers. A separate frame keeps the preflight connection out of the
+#'   serialized closure and prevents doSNOW from replacing its parent when
+#'   exporting the runner.
+#' @noRd
+#' @keywords internal
+bind_continuous_worker <- function(data_names, envir) {
+  helpers <- c(
+    "build_status_row", "get_adapter_capability", "worker",
+    "run_worker_iteration", "run_worker_group"
+  )
+  worker_env <- list2env(
+    mget(c(data_names, helpers), envir, inherits = FALSE),
+    parent = asNamespace("AquaCache")
+  )
+  for (name in helpers) {
+    helper <- worker_env[[name]]
+    environment(helper) <- worker_env
+    worker_env[[name]] <- helper
+  }
+  worker_env$run_worker_group
+}
+
 #' @title Temporarily clear PostgreSQL spatial environment variables
 #' @description
 #' Internal helper used around raster workflows to avoid `terra` picking up

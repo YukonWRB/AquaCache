@@ -64,8 +64,12 @@ lock_annotation_series <- function(con, timeseries_id) {
   invisible(NULL)
 }
 
-# These are the named AquaCache constraints on each series' annotations.
-# Surface deferred failures inside the writer/import savepoint.
+#' Check deferred annotation constraints inside the write transaction
+#'
+#' @param con An open AquaCache database connection.
+#' @param tables Names of the continuous annotation tables to check.
+#' @noRd
+#' @keywords internal
 validate_annotation_overlaps <- function(con, tables) {
   checks <- paste(paste0("continuous.", tables, "_no_overlap"), collapse = ", ")
   if ("qualifiers" %in% tables) {

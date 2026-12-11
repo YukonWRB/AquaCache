@@ -255,7 +255,6 @@ test_that("getNewContinuous groups cache-sharing ECCC tasks in parallel", {
   captured <- new.env(parent = emptyenv())
   captured$parameters <- character()
   captured$connect_args <- list()
-  captured$cluster_exports <- character()
 
   adapter_capabilities <- data.frame(
     source_fx = c("downloadAquarius", "downloadECCCwx"),
@@ -278,18 +277,6 @@ test_that("getNewContinuous groups cache-sharing ECCC tasks in parallel", {
     '{"location":"27950","parameter":"wind_spd","interval":"hour"}',
     '{"location":"88888","parameter":"temp","interval":"hour"}'
   )
-
-  mock_dopar <- function(obj, expr) {
-    expr_sub <- substitute(expr)
-    parent_env <- parent.frame()
-    rows <- lapply(
-      obj$iter,
-      function(i) {
-        eval(expr_sub, envir = list2env(list(i = i), parent = parent_env))
-      }
-    )
-    do.call(obj$combine, rows)
-  }
 
   local_mocked_bindings(
     AquaConnect = function(
@@ -359,10 +346,6 @@ test_that("getNewContinuous groups cache-sharing ECCC tasks in parallel", {
       eval(substitute(expr), envir = parent.frame())
       invisible(list(NULL))
     },
-    clusterExport = function(cl, varlist, envir) {
-      captured$cluster_exports <- varlist
-      invisible(TRUE)
-    },
     .package = "parallel"
   )
   local_mocked_bindings(
@@ -371,9 +354,10 @@ test_that("getNewContinuous groups cache-sharing ECCC tasks in parallel", {
   )
   local_mocked_bindings(
     foreach = function(i, .combine = rbind, ...) {
+      captured$worker_env <- environment(get("run_worker_group", parent.frame()))
       list(iter = i, combine = .combine)
     },
-    `%dopar%` = mock_dopar,
+    `%dopar%` = mock_dosnow_dopar,
     .package = "foreach"
   )
 
@@ -395,14 +379,8 @@ test_that("getNewContinuous groups cache-sharing ECCC tasks in parallel", {
   expect_equal(res$timeseries_id, timeseries_ids)
   expect_equal(connect_calls, 2L)
   expect_equal(captured$parameters, c("wind_spd", "temp", "temp"))
-  expect_true("source_adapter_args_decode" %in% captured$cluster_exports)
-  expect_true(
-    "transmission_finalize_import_runs_worker" %in%
-      captured$cluster_exports
-  )
-  expect_true(
-    "transmission_fail_import_runs_worker" %in% captured$cluster_exports
-  )
+  expect_identical(parent.env(captured$worker_env), asNamespace("AquaCache"))
+  expect_false(exists("con", captured$worker_env, inherits = FALSE))
   expect_true(all(vapply(
     captured$connect_args,
     function(args) {
@@ -437,18 +415,6 @@ test_that("getNewContinuous groups NESDIS tasks by DCP and injects timeseries ID
     tz = "UTC"
   )
   dcp_addresses <- c("ABCDEF12", "abcdef12", "12345678")
-
-  mock_dopar <- function(obj, expr) {
-    expr_sub <- substitute(expr)
-    parent_env <- parent.frame()
-    rows <- lapply(
-      obj$iter,
-      function(i) {
-        eval(expr_sub, envir = list2env(list(i = i), parent = parent_env))
-      }
-    )
-    do.call(obj$combine, rows)
-  }
 
   local_mocked_bindings(
     AquaConnect = function(
@@ -527,7 +493,7 @@ test_that("getNewContinuous groups NESDIS tasks by DCP and injects timeseries ID
     foreach = function(i, .combine = rbind, ...) {
       list(iter = i, combine = .combine)
     },
-    `%dopar%` = mock_dopar,
+    `%dopar%` = mock_dosnow_dopar,
     .package = "foreach"
   )
 
@@ -781,18 +747,6 @@ test_that("getNewContinuous does not group ECCC minute tasks", {
     '{"location":"CYXY","parameter":"temp"}'
   )
 
-  mock_dopar <- function(obj, expr) {
-    expr_sub <- substitute(expr)
-    parent_env <- parent.frame()
-    rows <- lapply(
-      obj$iter,
-      function(i) {
-        eval(expr_sub, envir = list2env(list(i = i), parent = parent_env))
-      }
-    )
-    do.call(obj$combine, rows)
-  }
-
   local_mocked_bindings(
     AquaConnect = function(
       name = Sys.getenv("aquacacheName"),
@@ -869,7 +823,7 @@ test_that("getNewContinuous does not group ECCC minute tasks", {
     foreach = function(i, .combine = rbind, ...) {
       list(iter = i, combine = .combine)
     },
-    `%dopar%` = mock_dopar,
+    `%dopar%` = mock_dosnow_dopar,
     .package = "foreach"
   )
 

@@ -153,18 +153,6 @@ test_that("synchronize_continuous handles a single parallel result without simpl
   skip_if_not_installed("foreach")
   skip_if_not_installed("doSNOW")
 
-  mock_dopar <- function(obj, expr) {
-    expr_sub <- substitute(expr)
-    parent_env <- parent.frame()
-    rows <- lapply(
-      obj$iter,
-      function(i) {
-        eval(expr_sub, envir = list2env(list(i = i), parent = parent_env))
-      }
-    )
-    do.call(obj$combine, rows)
-  }
-
   local_mocked_bindings(
     AquaConnect = function(...) structure(list(), class = "mock_con"),
     advisory_lock_acquire = function(...) TRUE,
@@ -203,7 +191,7 @@ test_that("synchronize_continuous handles a single parallel result without simpl
     foreach = function(i, .combine = rbind, ...) {
       list(iter = i, combine = .combine)
     },
-    `%dopar%` = mock_dopar,
+    `%dopar%` = mock_dosnow_dopar,
     .package = "foreach"
   )
 
@@ -232,7 +220,6 @@ test_that("synchronize_continuous groups cache-sharing ECCC tasks in parallel", 
   connect_calls <- 0L
   captured <- new.env(parent = emptyenv())
   captured$parameters <- character()
-  captured$cluster_exports <- character()
 
   adapter_capabilities <- data.frame(
     source_fx = c("downloadRWIS", "downloadECCCwx"),
@@ -250,18 +237,6 @@ test_that("synchronize_continuous groups cache-sharing ECCC tasks in parallel", 
     '{"location":"27950","parameter":"wind_spd","interval":"hour"}',
     '{"location":"88888","parameter":"temp","interval":"hour"}'
   )
-
-  mock_dopar <- function(obj, expr) {
-    expr_sub <- substitute(expr)
-    parent_env <- parent.frame()
-    rows <- lapply(
-      obj$iter,
-      function(i) {
-        eval(expr_sub, envir = list2env(list(i = i), parent = parent_env))
-      }
-    )
-    do.call(obj$combine, rows)
-  }
 
   local_mocked_bindings(
     AquaConnect = function(...) {
@@ -299,10 +274,6 @@ test_that("synchronize_continuous groups cache-sharing ECCC tasks in parallel", 
     detectCores = function(...) 4L,
     makeCluster = function(...) structure(list(), class = "mock_cluster"),
     stopCluster = function(cl) invisible(TRUE),
-    clusterExport = function(cl, varlist, envir) {
-      captured$cluster_exports <- varlist
-      invisible(TRUE)
-    },
     .package = "parallel"
   )
   local_mocked_bindings(
@@ -311,9 +282,10 @@ test_that("synchronize_continuous groups cache-sharing ECCC tasks in parallel", 
   )
   local_mocked_bindings(
     foreach = function(i, .combine = rbind, ...) {
+      captured$worker_env <- environment(get("run_worker_group", parent.frame()))
       list(iter = i, combine = .combine)
     },
-    `%dopar%` = mock_dopar,
+    `%dopar%` = mock_dosnow_dopar,
     .package = "foreach"
   )
 
@@ -337,7 +309,8 @@ test_that("synchronize_continuous groups cache-sharing ECCC tasks in parallel", 
   expect_true(all(res$success))
   expect_equal(connect_calls, 3L)
   expect_equal(captured$parameters, c("wind_spd", "temp", "temp"))
-  expect_true("source_adapter_args_decode" %in% captured$cluster_exports)
+  expect_identical(parent.env(captured$worker_env), asNamespace("AquaCache"))
+  expect_false(exists("con", captured$worker_env, inherits = FALSE))
 })
 
 test_that("synchronize_continuous groups cache-sharing ECCC minute tasks in parallel", {
@@ -353,18 +326,6 @@ test_that("synchronize_continuous groups cache-sharing ECCC minute tasks in para
     '{"location":"CVXY","parameter":"wind_spd","station_type":"AUTO"}',
     '{"location":"CYXY","parameter":"temp","station_type":"AUTO"}'
   )
-
-  mock_dopar <- function(obj, expr) {
-    expr_sub <- substitute(expr)
-    parent_env <- parent.frame()
-    rows <- lapply(
-      obj$iter,
-      function(i) {
-        eval(expr_sub, envir = list2env(list(i = i), parent = parent_env))
-      }
-    )
-    do.call(obj$combine, rows)
-  }
 
   local_mocked_bindings(
     AquaConnect = function(...) {
@@ -412,7 +373,7 @@ test_that("synchronize_continuous groups cache-sharing ECCC minute tasks in para
     foreach = function(i, .combine = rbind, ...) {
       list(iter = i, combine = .combine)
     },
-    `%dopar%` = mock_dopar,
+    `%dopar%` = mock_dosnow_dopar,
     .package = "foreach"
   )
 

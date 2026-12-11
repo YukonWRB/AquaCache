@@ -23,8 +23,10 @@
 #' If `details = FALSE`, a numeric scalar giving elevation in metres, or
 #' `NA_real_` if none of the requested sources return a value.
 #'
-#' If `details = TRUE`, a list containing `elevation`, `source`,
-#' `resolution`, and `vertical_datum`.
+#' If `details = TRUE`, a list containing `elevation`, `elevation_units`,
+#' `source`, `resolution_x`, `resolution_y`, `resolution_units`, and
+#' `vertical_datum`. If no source returns a value, the same fields are
+#' returned with `NA` values, except `elevation_units` is always `"m"`.
 #'
 #' @export
 get_elevation <- function(
@@ -79,15 +81,46 @@ get_elevation <- function(
   }
 
   if (isTRUE(details)) {
-    return(list(
-      elevation = NA_real_,
-      source = NA_character_,
-      resolution = NA_real_,
-      vertical_datum = NA_character_
-    ))
+    return(.elevation_result())
   }
 
   NA_real_
+}
+
+
+.elevation_result <- function(
+  elevation = NA_real_,
+  source = NA_character_,
+  resolution_x = NA_real_,
+  resolution_y = resolution_x,
+  resolution_units = NA_character_,
+  vertical_datum = NA_character_
+) {
+  list(
+    elevation = elevation,
+    elevation_units = "m",
+    source = source,
+    resolution_x = resolution_x,
+    resolution_y = resolution_y,
+    resolution_units = resolution_units,
+    vertical_datum = vertical_datum
+  )
+}
+
+
+.elevation_request_policy <- function(req, timeout = 3) {
+  req |>
+    httr2::req_timeout(seconds = timeout) |>
+    httr2::req_retry(
+      max_tries = 2,
+      retry_on_failure = TRUE,
+      is_transient = function(resp) {
+        retry_after <- httr2::resp_retry_after(resp)
+        # Continue to the next provider if the server requests a longer wait.
+        httr2::resp_status(resp) %in% c(429L, 500L, 502L, 503L, 504L) &&
+          (is.na(retry_after) || retry_after <= 2)
+      }
+    )
 }
 
 
@@ -139,8 +172,7 @@ get_elevation <- function(
       units = "Meters",
       includeDate = "false"
     ) |>
-    httr2::req_timeout(seconds = 5) |>
-    httr2::req_retry(max_tries = 3) |>
+    .elevation_request_policy(timeout = 5) |>
     httr2::req_perform() |>
     httr2::resp_body_json(simplifyVector = TRUE)
 
@@ -160,7 +192,7 @@ get_elevation <- function(
     as.numeric(response$resolution)
   )
 
-  if (!length(resolution) || !is.finite(resolution)) {
+  if (length(resolution) != 1L || !is.finite(resolution) || resolution <= 0) {
     resolution <- NA_real_
     resolution_units <- NA_character_
   } else if (resolution < 0.01) {
@@ -169,12 +201,10 @@ get_elevation <- function(
     resolution_units <- "m"
   }
 
-  list(
+  .elevation_result(
     elevation = elevation,
-    elevation_units = "m",
     source = "USGS 3DEP",
     resolution_x = resolution,
-    resolution_y = resolution,
     resolution_units = resolution_units,
     vertical_datum = "NAVD88"
   )
@@ -196,12 +226,10 @@ get_elevation <- function(
     return(NULL)
   }
 
-  list(
+  .elevation_result(
     elevation = elevation,
-    elevation_units = "m",
     source = "ArcticDEM",
     resolution_x = 2,
-    resolution_y = 2,
     resolution_units = "m",
     vertical_datum = "EGM2008"
   )
@@ -228,15 +256,12 @@ get_elevation <- function(
       geometry = geometry,
       geometryType = "esriGeometryPoint",
       returnGeometry = "false",
+      returnCatalogItems = "false",
+      returnPixelValues = "false",
       renderingRule = '{"rasterFunction":"Height Orthometric"}',
       f = "json"
     ) |>
-    httr2::req_timeout(seconds = 2) |>
-    # Retry curl-level failures as well as transient HTTP status codes.
-    httr2::req_retry(
-      max_tries = 3,
-      retry_on_failure = TRUE
-    )
+    .elevation_request_policy()
 }
 
 
@@ -246,6 +271,9 @@ get_elevation <- function(
   source = c("cdsm", "cdem")
 ) {
   source <- match.arg(source)
+  if (source == "cdsm" && lat >= 60) {
+    return(NULL)
+  }
 
   response <- httr2::request(
     paste0(
@@ -258,8 +286,7 @@ get_elevation <- function(
       lat = lat,
       lon = lon
     ) |>
-    httr2::req_timeout(seconds = 2) |>
-    httr2::req_retry(max_tries = 3) |>
+    .elevation_request_policy() |>
     httr2::req_perform() |>
     httr2::resp_body_json(simplifyVector = TRUE)
 
@@ -291,9 +318,8 @@ get_elevation <- function(
     resolution_y <- 0.75
   }
 
-  list(
+  .elevation_result(
     elevation = elevation,
-    elevation_units = "m",
     source = toupper(source),
     resolution_x = resolution_x,
     resolution_y = resolution_y,

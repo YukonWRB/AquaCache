@@ -409,11 +409,7 @@ addNewContinuous <- function(
   committed <- tryCatch(
     {
       commit_fx(con, df, last_data_point, tsid)
-      utils::getFromNamespace("grade_after_import_if_data", "AquaCache")(
-        con,
-        tsid,
-        df$datetime
-      )
+      grade_after_import_if_data(con, tsid, df$datetime)
       validate_annotation_overlaps(
         con,
         c("grades", "approvals", "qualifiers", "owners", "contributors")
