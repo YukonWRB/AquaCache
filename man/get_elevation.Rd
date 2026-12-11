@@ -26,8 +26,10 @@ If \code{TRUE}, return a list containing elevation and source metadata.}
 If \code{details = FALSE}, a numeric scalar giving elevation in metres, or
 \code{NA_real_} if none of the requested sources return a value.
 
-If \code{details = TRUE}, a list containing \code{elevation}, \code{source},
-\code{resolution}, and \code{vertical_datum}.
+If \code{details = TRUE}, a list containing \code{elevation}, \code{elevation_units},
+\code{source}, \code{resolution_x}, \code{resolution_y}, \code{resolution_units}, and
+\code{vertical_datum}. If no source returns a value, the same fields are
+returned with \code{NA} values, except \code{elevation_units} is always \code{"m"}.
 }
 \description{
 Queries one or more public elevation services and returns the first

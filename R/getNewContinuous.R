@@ -615,18 +615,6 @@ getNewContinuous <- function(
     pb <- utils::txtProgressBar(min = 0, max = nrow(all_timeseries), style = 3)
   }
 
-  # These internal functions are copied into the getNewContinuous execution
-  # environment and exported explicitly below. Installed package namespaces do
-  # not attach internal functions to PSOCK workers merely because AquaCache is
-  # listed in foreach's .packages argument. Resolve them from the namespace so
-  # this also works when getNewContinuous.R is sourced by a deployment script.
-  transmission_finalize_import_runs_worker <-
-    utils::getFromNamespace("transmission_finalize_import_runs", "AquaCache")
-  transmission_fail_import_runs_worker <- utils::getFromNamespace(
-    "transmission_fail_import_runs",
-    "AquaCache"
-  )
-
   worker <- function(i, con, parallel) {
     tsid <- all_timeseries$timeseries_id[i]
     if (verbose && !parallel) {
@@ -709,7 +697,7 @@ getNewContinuous <- function(
       {
         if (!transmission_runs_finalized) {
           try(
-            transmission_fail_import_runs_worker(
+            transmission_fail_import_runs(
               con = con,
               transmission_import_run_ids = transmission_import_run_ids,
               workflow = "getNewContinuous"
@@ -725,7 +713,7 @@ getNewContinuous <- function(
         transmission_runs_finalized <<- TRUE
         return(invisible(0L))
       }
-      transmission_finalize_import_runs_worker(
+      transmission_finalize_import_runs(
         con = con,
         transmission_import_run_ids = transmission_import_run_ids,
         measurements_inserted = measurements_inserted,
@@ -807,12 +795,18 @@ getNewContinuous <- function(
     }
 
     run_db_updates <- function(write_fx) {
+      execute_write_fx <- function() {
+        write_fx()
+        validate_annotation_overlaps(
+          con,
+          c("grades", "approvals", "qualifiers", "owners", "contributors")
+        )
+      }
       active_trans <- dbTransBegin(con)
       if (active_trans) {
         tryCatch(
           {
-            write_fx()
-            validate_annotation_overlaps(con, c("grades", "approvals", "qualifiers", "owners", "contributors"))
+            execute_write_fx()
             DBI::dbExecute(con, "COMMIT;")
           },
           error = function(e) {
@@ -829,8 +823,7 @@ getNewContinuous <- function(
         DBI::dbExecute(con, paste("SAVEPOINT", savepoint))
         tryCatch(
           {
-            write_fx()
-            validate_annotation_overlaps(con, c("grades", "approvals", "qualifiers", "owners", "contributors"))
+            execute_write_fx()
             DBI::dbExecute(con, paste("RELEASE SAVEPOINT", savepoint))
           },
           error = function(e) {
@@ -961,13 +954,7 @@ getNewContinuous <- function(
       # Apply the series' QC rules (if any) to the new rows. A grading failure
       # leaves them as imported (UNK or the adapter's qualifier) without
       # losing the import.
-      # Resolved from the namespace like the transmission helpers, so it
-      # also works on parallel workers and in sourced deployment scripts.
-      utils::getFromNamespace("grade_after_import_if_data", "AquaCache")(
-        con,
-        tsid,
-        ts$datetime
-      )
+      grade_after_import_if_data(con, tsid, ts$datetime)
     })
 
     build_status_row(
@@ -1070,8 +1057,7 @@ getNewContinuous <- function(
       },
       add = TRUE
     )
-    parallel::clusterExport(
-      cl,
+    run_worker_group <- bind_continuous_worker(
       c(
         "all_timeseries",
         "adapter_capabilities",
@@ -1079,15 +1065,7 @@ getNewContinuous <- function(
         "approval_unknown",
         "qualifier_unknown",
         "origin_datetime",
-        "task_groups",
-        "dbName",
-        "dbHost",
-        "dbPort",
-        "dbUser",
-        "dbPass",
-        "source_adapter_args_decode",
-        "transmission_finalize_import_runs_worker",
-        "transmission_fail_import_runs_worker"
+        "verbose"
       ),
       envir = environment()
     )

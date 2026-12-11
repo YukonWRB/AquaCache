@@ -121,6 +121,8 @@ This function first checks if the Water Survey of Canada has published a new ver
 For each changed continuous-type timeseries, database triggers maintain daily means and statistics in the table 'measurements_calculated_daily'.
 HYDAT daily means are stored in 'measurements_continuous' as one-day-period rows where higher-frequency data are not already present.
 
+For scheduled imports, install AquaCache in the R library used by the job and call `AquaCache::dailyUpdate()` or the specific import function. Parallel workers are separate R sessions and should use the same AquaCache installation as the job. When testing parallel imports after a code change, install the updated package before starting the job.
+
 ## 'download' functions
 
 All 'downloadXXXX' functions fetch data from remote stores based on their parameters.

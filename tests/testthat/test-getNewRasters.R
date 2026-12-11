@@ -421,18 +421,6 @@ test_that("getNewRasters imports raster series in parallel with reused connectio
     model = "HRDPS"
   )
 
-  mock_dopar <- function(obj, expr) {
-    expr_sub <- substitute(expr)
-    parent_env <- parent.frame()
-    results <- lapply(
-      obj$iter,
-      function(i) {
-        eval(expr_sub, envir = list2env(list(i = i), parent = parent_env))
-      }
-    )
-    do.call(obj$combine, results)
-  }
-
   local_mocked_bindings(
     AquaConnect = function(
       name = Sys.getenv("aquacacheName"),
@@ -452,7 +440,8 @@ test_that("getNewRasters imports raster series in parallel with reused connectio
     advisory_lock_acquire = function(...) TRUE,
     advisory_lock_release = function(...) TRUE,
     dbTransBegin = function(...) TRUE,
-    downloadHRDPS = function(start_datetime, ...) {
+    downloadHRDPS = function(start_datetime, parameter, ...) {
+      expect_identical(parameter, "precipitation")
       captured_starts <<- c(captured_starts, start_datetime)
       list(raster, forecast = FALSE)
     },
@@ -471,7 +460,7 @@ test_that("getNewRasters imports raster series in parallel with reused connectio
           last_issue = rep(as.POSIXct(NA, tz = "UTC"), 2),
           type = rep("forecast", 2),
           source_fx = rep("downloadHRDPS", 2),
-          source_fx_args = rep(NA_character_, 2),
+          source_fx_args = rep('{"parameter":"precipitation"}', 2),
           fetch_priority = rep(1L, 2),
           parameter_name = rep("precipitation", 2),
           active = rep(TRUE, 2)
@@ -512,7 +501,7 @@ test_that("getNewRasters imports raster series in parallel with reused connectio
     foreach = function(i, .combine = c, ...) {
       list(iter = i, combine = .combine)
     },
-    `%dopar%` = mock_dopar,
+    `%dopar%` = mock_dosnow_dopar,
     .package = "foreach"
   )
 

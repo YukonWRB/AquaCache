@@ -1,12 +1,21 @@
 insert_test_org <- function(con, prefix) {
-  org_name <- paste0(prefix, "_", as.integer(stats::runif(1, 1, 1e9)))
-  inserted <- DBI::dbGetQuery(
-    con,
-    sprintf(
-      "INSERT INTO public.organizations (name) VALUES ('%s') RETURNING organization_id;",
-      org_name
+  suffix <- sample.int(16^7 - 1L, 1L)
+  org_name <- paste0(prefix, "_", suffix)
+  fields <- DBI::dbListFields(con, DBI::Id(schema = "public", table = "organizations"))
+  if ("organization_code" %in% fields) {
+    inserted <- DBI::dbGetQuery(
+      con,
+      "INSERT INTO public.organizations (name, organization_code) VALUES ($1, $2)
+       RETURNING organization_id;",
+      params = list(org_name, sprintf("T%07X", suffix))
     )
-  )
+  } else {
+    inserted <- DBI::dbGetQuery(
+      con,
+      "INSERT INTO public.organizations (name) VALUES ($1) RETURNING organization_id;",
+      params = list(org_name)
+    )
+  }
   list(id = inserted$organization_id[1], name = org_name)
 }
 
