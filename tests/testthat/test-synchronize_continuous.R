@@ -632,6 +632,61 @@ test_that("fully protected measurements retain values but not metadata locks", {
   expect_equal(metadata_source_flags, rep(TRUE, 3))
 })
 
+test_that("synchronization handles a database-only tail without remote annotations", {
+  tsid <- 184L
+  observed <- as.POSIXct("2026-01-01", tz = "UTC")
+  trailing <- observed + 3600
+  base_query <- mock_sync_db_get_query(tsid, "downloadRWIS")
+  statements <- character()
+
+  local_mocked_bindings(
+    advisory_lock_acquire = function(...) TRUE,
+    advisory_lock_release = function(...) TRUE,
+    dbTransBegin = function(...) TRUE,
+    downloadRWIS = function(username = NULL, password = NULL, ...) {
+      data.table::data.table(datetime = observed, value = 1)
+    },
+    adjust_grade = function(...) stop("No remote grades in the changed span"),
+    adjust_approval = function(...) stop("No remote approvals in the changed span"),
+    adjust_qualifier = function(...) stop("No remote qualifiers in the changed span"),
+    dbAppendTableRLS = function(...) stop("No measurements to append"),
+    .package = "AquaCache"
+  )
+  local_mocked_bindings(
+    dbGetQuery = function(con, statement, ...) {
+      if (grepl("FROM continuous.measurements_continuous", statement, fixed = TRUE)) {
+        return(data.frame(
+          no_source_update = FALSE,
+          datetime = c(observed, trailing),
+          value = c(1, 2),
+          period = "00:00:00",
+          imputed = FALSE
+        ))
+      }
+      base_query(con, statement, ...)
+    },
+    dbExecute = function(con, statement, ...) {
+      statements <<- c(statements, statement)
+      1L
+    },
+    .package = "DBI"
+  )
+
+  result <- synchronize_continuous(
+    con = structure(list(), class = "mock_con"),
+    timeseries_id = tsid,
+    start_datetime = "2026-01-01"
+  )
+
+  expect_true(result$success, info = result$message)
+  expect_identical(
+    statements[startsWith(statements, "DELETE FROM continuous.measurements_continuous")],
+    "DELETE FROM continuous.measurements_continuous WHERE timeseries_id = 184 AND datetime IN ('2026-01-01 01:00:00');"
+  )
+  expect_true(any(startsWith(statements, "UPDATE continuous.timeseries SET last_synchronize")))
+  expect_true("COMMIT;" %in% statements)
+})
+
 test_that("stored replay rejects adapters that have not opted in", {
   local_mocked_bindings(
     dbGetQuery = mock_sync_db_get_query(1323L, "downloadRWIS"),
