@@ -372,6 +372,7 @@ downloadEQWin <- function(
           "-",
           as.character(sample_row$SampleId[[1]])
         ),
+        source_adapter_function = "downloadEQWin",
         import_source_id = unique(mapping$import_source_id)[[1]],
         note = eqwin_collapse_note(c(
           sample_row$SampleNo[[1]],
