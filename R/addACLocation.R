@@ -201,7 +201,7 @@ addACLocation <- function(
 
   # Check that the length of each parameter vector is equal, if not stop
   if (!all(lengths == lengths[1])) {
-    stop("All parameters must be the same length.")
+    stop("All input parameters must be the same length.")
   }
 
   # Some parameters can be NA, in which case they get default values.
