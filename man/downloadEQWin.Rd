@@ -24,9 +24,12 @@ downloadEQWin(
 \arguments{
 \item{location}{EQWin station code from \code{eqstns.StnCode}.}
 
-\item{start_datetime}{Start datetime for \code{eqsampls.CollectDateTime}.}
+\item{start_datetime}{Inclusive start for \code{eqsampls.CollectDateTime}.
+Dates and date-only strings use midnight in \code{tz}. Datetime strings use UTC.
+POSIXct values retain their instant.}
 
-\item{end_datetime}{End datetime for \code{eqsampls.CollectDateTime}.}
+\item{end_datetime}{End for \code{eqsampls.CollectDateTime}. Dates and date-only
+strings include the entire local day. Datetime values are inclusive.}
 
 \item{EQpath}{File path to the target EQWin database. Used to open an
 Access connection when \code{EQCon} is \code{NULL} and, unless \code{EQsource_id} is
@@ -49,8 +52,8 @@ databases do not collide. Defaults to the normalized \code{EQpath} when an
 
 \item{tz}{Time zone used to interpret EQWin collection datetimes.}
 
-\item{unknown_time_local}{Local-time value assigned to collection datetimes
-stored by EQWin as midnight, which commonly indicates an unknown time.}
+\item{unknown_time_local}{Optional local time to substitute for midnight.
+The default, \code{NULL}, preserves midnight.}
 
 \item{media_id}{Optional AquaCache media ID override.}
 
@@ -73,7 +76,9 @@ mapping is read from \code{discrete.import_parameter_mappings} when the requeste
 key/source code has been loaded with \code{\link[=upsertImportParameterMappings]{upsertImportParameterMappings()}}. EQWin
 parameters are matched by \code{eqparams.ParamCode} and \code{eqparams.Units} because
 \code{ParamDesc} can be missing or vary between EQWin databases.
-\verb{udf_*} fields and \code{eqsampls.LastModified} are intentionally not used.
+Laboratory identity is resolved by name against AquaCache's laboratory
+catalogue. Result-level laboratory identifiers take precedence over sample
+fields, and sample-level lab details are never copied to field results.
 EQWin \code{SampleClass} values are mapped to AquaCache sample types where
 possible: regular monitoring (\code{M}) to routine samples, QA/QC duplicate or
 split samples (\code{D}) to generic QC samples, incident samples (\code{I}) to
@@ -81,6 +86,6 @@ split samples (\code{D}) to generic QC samples, incident samples (\code{I}) to
 wording in the sample number or comments is mapped to field, trip, or lab
 blank sample types when present.
 Source-wide result-flag rules match \code{ResultCode}, \code{ResultQuality}, or the
-leading \code{<} or \code{>} in \code{Result}. Method detection limits come from \code{LMDL}
-and are converted to AquaCache units. EQWin has no reporting limit field.
+leading \code{<} or \code{>} in \code{Result}. Censoring thresholds come from the
+reported result and are converted to AquaCache units. \code{LMDL} is ignored.
 }
