@@ -7,7 +7,9 @@
 #' key/source code has been loaded with [upsertImportParameterMappings()]. EQWin
 #' parameters are matched by `eqparams.ParamCode` and `eqparams.Units` because
 #' `ParamDesc` can be missing or vary between EQWin databases.
-#' `udf_*` fields and `eqsampls.LastModified` are intentionally not used.
+#' Laboratory identity is resolved by name against AquaCache's laboratory
+#' catalogue. Result-level laboratory identifiers take precedence over sample
+#' fields, and sample-level lab details are never copied to field results.
 #' EQWin `SampleClass` values are mapped to AquaCache sample types where
 #' possible: regular monitoring (`M`) to routine samples, QA/QC duplicate or
 #' split samples (`D`) to generic QC samples, incident samples (`I`) to
@@ -15,12 +17,15 @@
 #' wording in the sample number or comments is mapped to field, trip, or lab
 #' blank sample types when present.
 #' Source-wide result-flag rules match `ResultCode`, `ResultQuality`, or the
-#' leading `<` or `>` in `Result`. Method detection limits come from `LMDL`
-#' and are converted to AquaCache units. EQWin has no reporting limit field.
+#' leading `<` or `>` in `Result`. Censoring thresholds come from the
+#' reported result and are converted to AquaCache units. `LMDL` is ignored.
 #'
 #' @param location EQWin station code from `eqstns.StnCode`.
-#' @param start_datetime Start datetime for `eqsampls.CollectDateTime`.
-#' @param end_datetime End datetime for `eqsampls.CollectDateTime`.
+#' @param start_datetime Inclusive start for `eqsampls.CollectDateTime`.
+#'   Dates and date-only strings use midnight in `tz`. Datetime strings use UTC.
+#'   POSIXct values retain their instant.
+#' @param end_datetime End for `eqsampls.CollectDateTime`. Dates and date-only
+#'   strings include the entire local day. Datetime values are inclusive.
 #' @param EQpath File path to the target EQWin database. Used to open an
 #'   Access connection when `EQCon` is `NULL` and, unless `EQsource_id` is
 #'   provided, to identify the source database in sample import IDs.
@@ -36,8 +41,8 @@
 #'   databases do not collide. Defaults to the normalized `EQpath` when an
 #'   `EQpath` is supplied, otherwise `"EQWin"` for caller-managed connections.
 #' @param tz Time zone used to interpret EQWin collection datetimes.
-#' @param unknown_time_local Local-time value assigned to collection datetimes
-#'   stored by EQWin as midnight, which commonly indicates an unknown time.
+#' @param unknown_time_local Optional local time to substitute for midnight.
+#'   The default, `NULL`, preserves midnight.
 #' @param media_id Optional AquaCache media ID override.
 #' @param collection_method_id Optional AquaCache collection method ID override.
 #' @param sample_type_id Optional AquaCache sample type ID override.
@@ -65,8 +70,14 @@ downloadEQWin <- function(
   mode = c("data", "missing_mappings")
 ) {
   mode <- match.arg(mode)
-  start_datetime <- eqwin_as_utc(start_datetime, date_end = FALSE)
-  end_datetime <- eqwin_as_utc(end_datetime, date_end = TRUE)
+  start_local <- eqwin_access_datetime(start_datetime, tz)
+  end_is_date <- inherits(end_datetime, "Date") ||
+    (is.character(end_datetime) && nchar(end_datetime) == 10L)
+  end_local <- if (end_is_date) {
+    eqwin_access_datetime(as.Date(end_datetime) + 1L, tz)
+  } else {
+    eqwin_access_datetime(end_datetime, tz)
+  }
 
   if (is.null(con)) {
     con <- AquaConnect(silent = TRUE)
@@ -110,19 +121,33 @@ downloadEQWin <- function(
     stop("More than one EQWin station found for location '", location, "'.")
   }
 
-  start_local <- eqwin_utc_to_local_access(start_datetime, tz)
-  end_local <- eqwin_utc_to_local_access(end_datetime, tz)
+  # These user-defined fields are optional across EQWin database files.
+  sample_lab_fields <- c("udf_LabName", "udf_LabSmplNo", "udf_LabRportNo")
+  available_fields <- if (mode == "data") {
+    sample_lab_fields[
+      tolower(sample_lab_fields) %in%
+        tolower(DBI::dbListFields(EQCon, "eqsampls"))
+    ]
+  } else {
+    character()
+  }
   samples <- DBI::dbGetQuery(
     EQCon,
     paste0(
-      "SELECT SampleId, SampleNo, StnId, CollectDateTime, SampleClass,
-              SampleMatrixCode, SampleComments
+      "SELECT SampleId, SampleNo, StnId, SampleClass, SampleMatrixCode,
+              SampleComments, Format(CollectDateTime,'yyyy-mm-dd hh:nn:ss') AS CollectWallTime",
+      paste(sprintf(", %s", available_fields), collapse = ""),
+      "
        FROM eqsampls
        WHERE StnId = ",
       station$StnId[[1]],
       " AND CollectDateTime >= #",
       start_local,
-      "# AND CollectDateTime <= #",
+      if (end_is_date) {
+        "# AND CollectDateTime < #"
+      } else {
+        "# AND CollectDateTime <= #"
+      },
       end_local,
       "#"
     )
@@ -150,7 +175,6 @@ downloadEQWin <- function(
           d.ProtocolId,
           d.LabId,
           d.LabSampleNo,
-          d.LMDL,
           d.ConfLimit,
           d.ResultQuality,
           d.DetailComment,
@@ -177,9 +201,22 @@ downloadEQWin <- function(
 
   samples <- data.table::as.data.table(samples)
   results <- data.table::as.data.table(results)
+  # Access formats its wall clock before ODBC can reinterpret the time zone
+  # or truncate a datetime stored a fraction of a second below a whole second.
+  samples[,
+    CollectDateTime := eqwin_collect_datetime_to_utc(
+      CollectWallTime,
+      tz,
+      unknown_time_local
+    )
+  ]
   if (identical(mode, "missing_mappings")) {
     return(downloadEQWin_missing_mappings(samples, results, mapping))
   }
+  for (field in setdiff(sample_lab_fields, names(samples))) {
+    samples[, (field) := NA_character_]
+  }
+  lab <- eqwin_result_laboratories(con, EQCon, samples, results)
   flag_mappings <- getImportResultFlagMappings(con, source_code = key_source)
   result_prefix <- substr(trimws(results$Result), 1L, 1L)
   result_prefix[!result_prefix %in% c("<", ">")] <- NA_character_
@@ -305,20 +342,37 @@ downloadEQWin <- function(
         source_row$DetailComment[[1]]
       ))
       if (!is.na(flag_index)) {
-        parsed <- import_mapping_apply_result_flag(
-          parsed,
-          rule,
-          method_detection_limit = suppressWarnings(as.numeric(source_row$LMDL[[
-            1
-          ]])) *
-            param_row$conversion[[1]] +
-            param_row$result_offset[[1]]
-        )
+        if (
+          identical(
+            rule$result_condition_value_source[[1]],
+            "method_detection_limit"
+          )
+        ) {
+          rule$result_condition_value_source <- "result"
+        }
+        parsed <- import_mapping_apply_result_flag(parsed, rule)
       }
 
+      result_index <- sample_indices[[j]]
+      result_type_id <- param_row$result_type_id[[1]]
+      use_lab <- !is.null(lab) &&
+        (result_type_id %in%
+          lab$lab_type_id ||
+          (lab$explicit[[result_index]] &&
+            !result_type_id %in% lab$field_type_id))
+      if (
+        use_lab &&
+          is.na(lab$id[[result_index]]) &&
+          !is.na(lab$name[[result_index]])
+      ) {
+        parsed$note <- eqwin_collapse_note(c(
+          parsed$note,
+          paste0("EQWin laboratory: ", lab$name[[result_index]])
+        ))
+      }
       result_i <- result_i + 1L
       result_rows[[result_i]] <- data.frame(
-        result_type_id = param_row$result_type_id[[1]],
+        result_type_id = result_type_id,
         parameter_id = param_row$parameter_id[[1]],
         protocol_method_id = param_row$protocol_method_id[[1]],
         sample_fraction_id = param_row$sample_fraction_id[[1]],
@@ -333,6 +387,17 @@ downloadEQWin <- function(
         endpoint_ph = param_row$endpoint_ph[[1]],
         analysis_conditions = param_row$analysis_conditions[[1]],
         matrix_state_id = param_row$matrix_state_id[[1]],
+        lab_id = if (use_lab) lab$id[[result_index]] else NA_integer_,
+        lab_sample_no = if (use_lab) {
+          lab$sample_no[[result_index]]
+        } else {
+          NA_character_
+        },
+        lab_report_no = if (use_lab) {
+          lab$report_no[[result_index]]
+        } else {
+          NA_character_
+        },
         note = parsed$note,
         stringsAsFactors = FALSE
       )
@@ -360,11 +425,7 @@ downloadEQWin <- function(
     out[[out_i]] <- list(
       sample = data.frame(
         media_id = defaults$media_id,
-        datetime = eqwin_collect_datetime_to_utc(
-          sample_row$CollectDateTime[[1]],
-          tz = tz,
-          unknown_time_local = unknown_time_local
-        ),
+        datetime = sample_row$CollectDateTime,
         collection_method_id = defaults$collection_method_id,
         sample_type_id = sample_type_i,
         external_sample_id = paste0(
@@ -615,46 +676,96 @@ downloadEQWin_missing_mappings <- function(samples, results, mapping) {
   report[, ..output_cols]
 }
 
-eqwin_as_utc <- function(x, date_end) {
-  if (inherits(x, "Date")) {
-    x <- as.POSIXct(x, tz = "UTC")
-    if (date_end) {
-      x <- x + 60 * 60 * 23 + 60 * 59 + 59
-    }
-    return(x)
+eqwin_access_datetime <- function(x, tz) {
+  if (inherits(x, "Date") || (is.character(x) && nchar(x) == 10L)) {
+    return(paste(format(as.Date(x), "%Y-%m-%d"), "00:00:00"))
   }
-  if (inherits(x, "character")) {
-    if (nchar(x) == 10) {
-      x <- as.POSIXct(x, tz = "UTC")
-      if (date_end) {
-        x <- x + 60 * 60 * 23 + 60 * 59 + 59
-      }
-      return(x)
-    }
-    return(as.POSIXct(x, tz = "UTC"))
+  if (!is.character(x) && !inherits(x, "POSIXct")) {
+    stop("Datetime values must be Date, character, or POSIXct.")
   }
-  if (inherits(x, "POSIXct")) {
-    attr(x, "tzone") <- "UTC"
-    return(x)
-  }
-  stop("Datetime values must be Date, character, or POSIXct.")
-}
-
-eqwin_utc_to_local_access <- function(x, tz) {
   format(as.POSIXct(x, tz = "UTC"), tz = tz, format = "%Y-%m-%d %H:%M:%S")
 }
 
 eqwin_collect_datetime_to_utc <- function(x, tz, unknown_time_local) {
   x_chr <- as.character(x)
-  if (nchar(x_chr) == 10) {
-    x_chr <- paste(x_chr, "00:00:00")
-  }
-  if (grepl(" 00:00:00$", x_chr)) {
+  date_only <- !is.na(x_chr) & nchar(x_chr) == 10L
+  x_chr[date_only] <- sprintf("%s 00:00:00", x_chr[date_only])
+  if (!is.null(unknown_time_local)) {
     x_chr <- sub(" 00:00:00$", paste0(" ", unknown_time_local), x_chr)
   }
-  out <- as.POSIXct(x_chr, tz = tz)
+  out <- as.POSIXct(x_chr, format = "%Y-%m-%d %H:%M:%S", tz = tz)
   attr(out, "tzone") <- "UTC"
   out
+}
+
+eqwin_result_laboratories <- function(con, EQCon, samples, results) {
+  clean <- function(x) {
+    x <- trimws(as.character(x))
+    x[!nzchar(x)] <- NA_character_
+    x
+  }
+  source_id <- results$LabId
+  detail_no <- clean(results$LabSampleNo)
+  sample_lab <- clean(samples$udf_LabName)
+  sample_no <- clean(samples$udf_LabSmplNo)
+  report_no <- clean(samples$udf_LabRportNo)
+  if (all(is.na(c(source_id, detail_no, sample_lab, sample_no, report_no)))) {
+    return(NULL)
+  }
+
+  source_labs <- DBI::dbGetQuery(
+    EQCon,
+    "SELECT LabId, LabCode, LabName FROM eqlabs"
+  )
+  catalogue <- DBI::dbGetQuery(
+    con,
+    "SELECT lab_id, lab_name FROM discrete.laboratories"
+  )
+  types <- DBI::dbGetQuery(
+    con,
+    "SELECT result_type_id, result_type FROM discrete.result_types"
+  )
+  sample_index <- match(results$SampleId, samples$SampleId)
+  sample_lab <- sample_lab[sample_index]
+  source_code <- tolower(clean(source_labs$LabCode))
+  source_name <- clean(source_labs$LabName)
+  sample_match <- match(tolower(sample_lab), source_code)
+  sample_match <- data.table::fcoalesce(
+    sample_match,
+    match(tolower(sample_lab), tolower(source_name))
+  )
+  sample_match[is.na(sample_lab)] <- NA_integer_
+  detail_match <- match(source_id, source_labs$LabId)
+  lab_name <- data.table::fcoalesce(source_name[sample_match], sample_lab)
+  # An explicit result lab takes precedence. Only use sample identifiers when
+  # the sample lab agrees, or when the sample did not record a lab name.
+  has_detail_lab <- !is.na(source_id)
+  use_sample <- !has_detail_lab |
+    is.na(sample_lab) |
+    (!is.na(detail_match) & !is.na(sample_match) & detail_match == sample_match)
+  lab_name[has_detail_lab] <- data.table::fcoalesce(
+    source_name[detail_match[has_detail_lab]],
+    sprintf("LabId %s", source_id[has_detail_lab])
+  )
+  lab_names <- tolower(clean(catalogue$lab_name))
+  unique_name <- !is.na(lab_names) &
+    !duplicated(lab_names) &
+    !duplicated(lab_names, fromLast = TRUE)
+  sample_no <- sample_no[sample_index]
+  report_no <- report_no[sample_index]
+  sample_no[!use_sample] <- report_no[!use_sample] <- NA_character_
+  list(
+    id = catalogue$lab_id[unique_name][match(
+      tolower(lab_name),
+      lab_names[unique_name]
+    )],
+    name = lab_name,
+    sample_no = data.table::fcoalesce(detail_no, sample_no),
+    report_no = report_no,
+    explicit = has_detail_lab | !is.na(detail_no),
+    lab_type_id = types$result_type_id[types$result_type == "lab"],
+    field_type_id = types$result_type_id[types$result_type == "field"]
+  )
 }
 
 eqwin_access_escape <- function(x) {
