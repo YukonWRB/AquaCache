@@ -362,9 +362,9 @@ create_test_db <- function(
     "public.approval_types",
     "public.datum_list",
     "public.grade_types",
-    "public.location_types",
     "public.matrix_states",
     "public.media_types",
+    "public.location_types",
     "public.network_project_types",
     "public.units",
     "public.unit_conversions",
@@ -414,6 +414,42 @@ create_test_db <- function(
 
     # Write the table to the test database
     append_if_rows(tbl, data)
+  }
+
+  # Restore the complete registry after the parameter and chemistry lookups.
+  # Active definitions require all their inputs even during fixture creation.
+  if (
+    DBI::dbGetQuery(
+      con,
+      "SELECT to_regclass('discrete.derived_parameters') IS NOT NULL AS present"
+    )$present
+  ) {
+    definitions <- DBI::dbGetQuery(
+      con,
+      "SELECT * FROM discrete.derived_parameters"
+    )
+    inputs <- DBI::dbGetQuery(
+      con,
+      "SELECT * FROM discrete.derived_parameter_inputs"
+    )
+    matrices <- DBI::dbGetQuery(
+      con,
+      "SELECT * FROM discrete.derived_parameter_matrices"
+    )
+    active_ids <- definitions$parameter_id[definitions$active]
+    definitions$active <- rep(FALSE, nrow(definitions))
+    DBI::dbWithTransaction(test_con, {
+      append_if_rows("discrete.derived_parameters", definitions)
+      append_if_rows("discrete.derived_parameter_inputs", inputs)
+      append_if_rows("discrete.derived_parameter_matrices", matrices)
+      if (length(active_ids)) {
+        DBI::dbExecute(
+          test_con,
+          "UPDATE discrete.derived_parameters SET active = true WHERE parameter_id = ANY($1::integer[])",
+          params = list(sprintf("{%s}", paste(active_ids, collapse = ",")))
+        )
+      }
+    })
   }
 
   message("\nLoading deterministic synthetic test data...")
