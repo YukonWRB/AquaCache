@@ -8,7 +8,7 @@
 # may have added to public.units (m2, m/s, %) are left in place: other parameters
 # may use them and they are harmless if unused.
 
-DB_NAME <- "aquacache" # the database the patch went to; check before running
+DB_NAME <- get0("DB_NAME", ifnotfound = "aquacache") # the database the patch went to; check before running
 COMMIT <- TRUE
 
 pkgload::load_all("C:/Users/esniede/Documents/github/AquaCache", quiet = TRUE)

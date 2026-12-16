@@ -8,6 +8,7 @@
 #' @param note Any notes about the new owner/contributor or organization (optional).
 #'
 #' @param con A connection to the database, created with [DBI::dbConnect()] or using the utility function [AquaConnect()]. NULL will create a connection and close it afterwards, otherwise it's up to you to close it after.
+#' @param organization_code A short, stable code for the organization, usually its acronym, e.g. "ECCC" (optional). Must be unique regardless of case.
 #'
 #' @return The organization_id of the new user group, plus a new entry to the database.
 #' @export
@@ -19,7 +20,8 @@ addACOrg <- function(
   phone = NA,
   email = NA,
   note = NA,
-  con = NULL
+  con = NULL,
+  organization_code = NA
 ) {
   if (is.null(con)) {
     con <- AquaConnect(silent = TRUE)
@@ -30,6 +32,17 @@ addACOrg <- function(
   if (!inherits(name, "character") | length(name) != 1) {
     stop("Parameter 'name' must be a character vector of length 1.")
   }
+  if (
+    length(organization_code) != 1 ||
+      (!is.na(organization_code) &&
+        (!inherits(organization_code, "character") ||
+          !nzchar(trimws(organization_code))))
+  ) {
+    stop(
+      "Parameter 'organization_code' must be a non-empty character vector of length 1, or NA."
+    )
+  }
+  organization_code <- trimws(as.character(organization_code))
   if (
     !is.na(name_fr) & (!inherits(name_fr, "character") | length(name_fr) != 1)
   ) {
@@ -68,12 +81,23 @@ addACOrg <- function(
   if (!is.na(exists)) {
     stop("There is already an entry with that name.")
   }
+  if (!is.na(organization_code)) {
+    code_taken <- DBI::dbGetQuery(
+      con,
+      "SELECT organization_id FROM public.organizations
+       WHERE lower(organization_code) = lower($1)",
+      params = list(organization_code)
+    )
+    if (nrow(code_taken)) {
+      stop("There is already an organization with code ", organization_code, ".")
+    }
+  }
 
   # Insert the new owner/contributor group
   new_id <- DBI::dbGetQuery(
     con,
-    "INSERT INTO public.organizations (name, name_fr, contact_name, phone, email, note) VALUES ($1, $2, $3, $4, $5, $6) RETURNING organization_id;",
-    params = list(name, name_fr, contact_name, phone, email, note)
+    "INSERT INTO public.organizations (name, organization_code, name_fr, contact_name, phone, email, note) VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING organization_id;",
+    params = list(name, organization_code, name_fr, contact_name, phone, email, note)
   )[1, 1]
 
   message(

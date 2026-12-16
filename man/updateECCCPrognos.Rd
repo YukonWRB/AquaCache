@@ -43,9 +43,18 @@ A data frame summarizing rows downloaded and written per timeseries.
 }
 \description{
 Downloads configured PROGNOS forecasts and upserts deterministic values into
-\code{continuous.forecasts}. Each configuration must belong to a dedicated
+\code{continuous.forecasts}, one row per series, issue (model run) and valid
+time, so earlier issues are kept until their \code{expiry_datetime} passes. Each configuration must belong to a dedicated
 forecast timeseries, separate from its corresponding observation timeseries.
 Configuration is read from existing active
 \code{continuous.timeseries_source_adapters} rows whose \code{source_fx} is
 \code{"downloadECCCPrognos"}; no PROGNOS-specific database objects are required.
+}
+\details{
+Each assignment may set \code{expected_unit} (e.g. \code{"K"}) in its
+\code{source_fx_args}; values arriving in another unit are not loaded and a
+warning names the series. An assignment that converts kelvin to Celsius
+(\code{value_offset = -273.15}) without \code{expected_unit} is checked against
+\code{"K"}. The database keeps each series' \code{start_datetime}, \code{end_datetime} and
+\code{last_new_data} in step with its stored forecasts.
 }

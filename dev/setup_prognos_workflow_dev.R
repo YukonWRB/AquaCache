@@ -1,7 +1,9 @@
 # Development-only SQL configuration for the ECCC PROGNOS workflow.
 #
-# This script creates no schemas, tables, columns, or indexes. It registers the
-# downloader in AquaCache's existing source-adapter catalogue and assigns every
+# This script creates no schemas, tables, columns, or indexes (patch 79 adds the
+# forecast timeseries type, public.models and continuous.forecast_timeseries). It first runs
+# inst/patches/DEV_patch_prognos.R, which registers the downloader and its
+# argument metadata in the source-adapter catalogue, then assigns every
 # available Yukon PROGNOS site to its existing hourly ECCC air-temperature
 # series. Station availability was verified against the live ECCC catalogue.
 
@@ -71,7 +73,7 @@ prognos_workflow_sql <- function() {
        SELECT
          source.parameter_id, source.media_id, source.aggregation_type_id,
          CURRENT_TIMESTAMP, NULL, %s, source.record_rate, source.location_id,
-         source.z_id, TRUE, source.share_with, source.default_owner,
+         source.z_id, TRUE, source.share_with, NULL,
          COALESCE((
            SELECT max(existing.sensor_priority) + 1
            FROM continuous.timeseries existing
@@ -83,11 +85,11 @@ prognos_workflow_sql <- function() {
              AND existing.record_rate IS NOT DISTINCT FROM source.record_rate
              AND existing.z_id IS NOT DISTINCT FROM source.z_id
              AND existing.sub_location_id IS NOT DISTINCT FROM source.sub_location_id
-             AND existing.timeseries_type = source.timeseries_type
+             AND existing.timeseries_type = 'forecast'
          ), source.sensor_priority + 1),
          source.sub_location_id, NULL, source.timezone_daily_calc, FALSE,
-         source.default_data_sharing_agreement_id, source.matrix_state_id,
-         'basic', FALSE
+         NULL, source.matrix_state_id,
+         'forecast', FALSE
        FROM continuous.timeseries source
        WHERE source.timeseries_id = %d
          AND NOT EXISTS (
@@ -121,7 +123,8 @@ prognos_workflow_sql <- function() {
       latitude = station$latitude,
       max_distance_km = 10,
       value_multiplier = 1,
-      value_offset = -273.15
+      value_offset = -273.15,
+      expected_unit = "K"
     )
     json <- jsonlite::toJSON(args, auto_unbox = TRUE, null = "null")
     sprintf(
@@ -145,18 +148,36 @@ prognos_workflow_sql <- function() {
     )
   }, character(1L))
 
+  # Patch 79: series created as 'basic' before patch 79 become forecast series, and
+  # each is described in continuous.forecast_timeseries (model and observed
+  # series). The model is the PROGNOS post-processing of HRDPS, RDPS or GDPS
+  # (public.models 'PROGNOS-HRDPS' etc., whose base_model_id is the raw model). Updating the type keeps the source adapter assignment.
+  as_forecast <- vapply(series_notes, function(note) {
+    sprintf(
+      "UPDATE continuous.timeseries SET timeseries_type = 'forecast'
+       WHERE note = %s AND timeseries_type = 'basic'",
+      DBI::dbQuoteString(DBI::ANSI(), note)
+    )
+  }, character(1L))
+  describe_series <- vapply(seq_len(nrow(stations)), function(i) {
+    sprintf(
+      "INSERT INTO continuous.forecast_timeseries (
+         timeseries_id, model_id, observed_timeseries_id
+       )
+       SELECT t.timeseries_id, m.model_id, %d
+       FROM continuous.timeseries t
+       JOIN public.models m ON lower(m.model_code) = lower('PROGNOS-' || %s)
+       WHERE t.note = %s
+       ON CONFLICT (timeseries_id) DO UPDATE
+       SET model_id = EXCLUDED.model_id,
+           observed_timeseries_id = EXCLUDED.observed_timeseries_id",
+      stations$observation_timeseries_id[[i]],
+      DBI::dbQuoteString(DBI::ANSI(), stations$model[[i]]),
+      DBI::dbQuoteString(DBI::ANSI(), series_notes[[i]])
+    )
+  }, character(1L))
+
   c(
-    register_adapter = "
-      INSERT INTO public.source_adapter_capabilities (
-        source_fx, data_domain, adapter_kind, enabled, note
-      ) VALUES (
-        'downloadECCCPrognos', 'continuous', 'standard', TRUE,
-        'ECCC PROGNOS station forecasts written to continuous.forecasts.'
-      )
-      ON CONFLICT (source_fx, data_domain) DO UPDATE
-      SET adapter_kind = EXCLUDED.adapter_kind,
-          enabled = EXCLUDED.enabled,
-          note = EXCLUDED.note",
     remove_observation_assignments = sprintf("
       DELETE FROM continuous.timeseries_source_adapters
       WHERE source_fx = 'downloadECCCPrognos'
@@ -170,8 +191,16 @@ prognos_workflow_sql <- function() {
       paste0("remove_assignment_", stations$model, "_", stations$observation_timeseries_id)
     ),
     setNames(
+      as_forecast,
+      paste0("as_forecast_", stations$model, "_", stations$observation_timeseries_id)
+    ),
+    setNames(
       configuration,
       paste0("assign_", stations$model, "_", stations$observation_timeseries_id)
+    ),
+    setNames(
+      describe_series,
+      paste0("describe_", stations$model, "_", stations$observation_timeseries_id)
     )
   )
 }
@@ -198,6 +227,12 @@ connect_prognos_dev_admin <- function() {
 apply_prognos_workflow_dev <- function(apply = TRUE) {
   con <- connect_prognos_dev_admin()
   on.exit(DBI::dbDisconnect(con), add = TRUE)
+  # Registers downloadECCCPrognos (with its forecast updater); commits itself.
+  pkgload::load_all("C:/Users/esniede/Documents/github/AquaCache", quiet = TRUE)
+  source(
+    "C:/Users/esniede/Documents/github/AquaCache/inst/patches/DEV_patch_prognos.R",
+    local = TRUE
+  )
   DBI::dbBegin(con)
   on.exit(try(DBI::dbRollback(con), silent = TRUE), add = TRUE)
   for (statement in prognos_workflow_sql()) DBI::dbExecute(con, statement)
