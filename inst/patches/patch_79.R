@@ -55,8 +55,10 @@
 #  - forecasts are no longer audit-logged (reloadable, high-volume output)
 #  - public.source_adapter_capabilities: registers downloadECCCPrognos, with
 #    updateECCCPrognos as its forecast updater
-# Yukon forecast series and their adapter assignments are site data, set up by
-# dev/setup_prognos_series.R, not by a patch.
+#  - PROGNOS air temperature series for 13 Yukon stations x HRDPS, RDPS and
+#    GDPS, each tied to the station's observed series. A station without a
+#    clear match in this database is skipped and reported.
+# No forecasts are loaded here: schedule dev/run_forecast_update.R for that.
 #
 # Every step checks the catalogue first, so the patch also applies cleanly to a
 # development database that already received some of the draft changes.
@@ -343,6 +345,193 @@ local({
         )
       )
     )
+  }
+
+  # Yukon stations with ECCC PROGNOS forecasts (checked against the live ECCC
+  # catalogue). known_id is the hourly air temperature series on the Yukon
+  # production database; it is only used if it fits the station (see below).
+  prognos_stations <- data.frame(
+    station_name = c(
+      "Beaver Creek", "Burwash Landing", "Carmacks", "Dawson City", "Faro",
+      "Macmillan Pass", "Mayo", "Old Crow", "Pelly Ranch", "Rock River",
+      "Teslin", "Watson Lake", "Whitehorse"
+    ),
+    known_id = c(
+      529, 1727, 545, 497, 505, 1838, 553, 561, 1655, 1666, 537, 513, 489
+    ),
+    prognos_station_id = c(
+      "1748", "1478", "3587", "3444", "1809", "3436", "1582",
+      "3691", "6052", "3483", "3568", "1640", "3288"
+    ),
+    iata_id = c(
+      "CYXQ", "CYDB", "CXCK", "CWON", "CZFA", "CWNV", "CYMA",
+      "CZOC", "CCPY", "CWRR", "CWZW", "CYQH", "CVXY"
+    ),
+    wmo_id = c(
+      NA, "71001", "71039", "71966", NA, "71990", "71965",
+      "71044", "73013", "71506", "71045", NA, "71773"
+    ),
+    longitude = c(
+      -140.87, -139.05, -136.20, -139.13, -133.37, -130.03, -135.87,
+      -139.85, -137.30, -136.22, -132.73, -128.82, -135.10
+    ),
+    latitude = c(
+      62.42, 61.37, 62.12, 64.05, 62.20, 63.25, 63.62,
+      67.57, 62.83, 66.98, 60.17, 60.12, 60.73
+    ),
+    stringsAsFactors = FALSE
+  )
+
+  # Observed series for one station: an air temperature series within 10 km.
+  # The known id wins if it qualifies. Otherwise there must be exactly one
+  # qualifying hourly ECCC series; with none or several this returns NA, so the
+  # patch never guesses.
+  match_observed_series <- function(station, candidates) {
+    rad <- pi / 180
+    a <- sin((candidates$latitude - station$latitude) * rad / 2)^2 +
+      cos(station$latitude * rad) * cos(candidates$latitude * rad) *
+        sin((candidates$longitude - station$longitude) * rad / 2)^2
+    distance_km <- 2 * 6371 * asin(sqrt(a))
+    near <- candidates[!is.na(distance_km) & distance_km <= 10, ]
+    if (station$known_id %in% near$timeseries_id) {
+      return(as.integer(station$known_id))
+    }
+    hourly <- near$timeseries_id[near$hourly_eccc]
+    if (length(hourly) == 1L) as.integer(hourly) else NA_integer_
+  }
+
+  # Forecast series (HRDPS, RDPS and GDPS) for each station that has an observed
+  # series. A forecast series that already has the PROGNOS adapter for the same
+  # station and model is left as it is. Returns the names of skipped stations and
+  # the number of series created.
+  add_prognos_series <- function() {
+    candidates <- DBI::dbGetQuery(
+      con,
+      "SELECT t.timeseries_id,
+              l.latitude::float8 AS latitude, l.longitude::float8 AS longitude,
+              EXISTS (
+                SELECT 1 FROM continuous.timeseries_source_adapters a
+                WHERE a.timeseries_id = t.timeseries_id AND a.active
+                  AND a.source_fx = 'downloadECCCwx'
+                  AND a.source_fx_args ->> 'interval' = 'hour'
+              ) AS hourly_eccc
+       FROM continuous.timeseries t
+       JOIN public.locations l USING (location_id)
+       JOIN public.parameters p USING (parameter_id)
+       WHERE t.timeseries_type = 'basic'
+         AND lower(p.param_name) = 'temperature, air'"
+    )
+    existing <- DBI::dbGetQuery(
+      con,
+      "SELECT COALESCE(a.source_fx_args ->> 'model', 'HRDPS') AS model,
+              a.source_fx_args ->> 'prognos_station_id' AS prognos_station_id
+       FROM continuous.timeseries_source_adapters a
+       JOIN continuous.timeseries t USING (timeseries_id)
+       WHERE a.source_fx = 'downloadECCCPrognos'
+         AND t.timeseries_type = 'forecast'
+         AND COALESCE(a.source_fx_args ->> 'variable', 'AirTemp') = 'AirTemp'"
+    )
+    skipped <- character()
+    created <- 0L
+    for (i in seq_len(nrow(prognos_stations))) {
+      station <- prognos_stations[i, ]
+      models <- setdiff(
+        c("HRDPS", "RDPS", "GDPS"),
+        existing$model[existing$prognos_station_id %in% station$prognos_station_id]
+      )
+      if (!length(models)) next
+      observed <- match_observed_series(station, candidates)
+      if (is.na(observed)) {
+        skipped <- c(skipped, station$station_name)
+        next
+      }
+      for (model in models) {
+        # Same location, depth, parameter and sharing as the observed series.
+        series <- DBI::dbGetQuery(
+          con,
+          "INSERT INTO continuous.timeseries (
+             parameter_id, media_id, aggregation_type_id, start_datetime,
+             end_datetime, note, record_rate, location_id, z_id, active,
+             share_with, default_owner, sensor_priority, sub_location_id,
+             private_expiry, timezone_daily_calc, sync_remote,
+             default_data_sharing_agreement_id, matrix_state_id, timeseries_type,
+             default_show
+           )
+           SELECT
+             source.parameter_id, source.media_id, source.aggregation_type_id,
+             CURRENT_TIMESTAMP, NULL, $2::text, source.record_rate, source.location_id,
+             source.z_id, TRUE, source.share_with, NULL,
+             COALESCE((
+               SELECT max(other.sensor_priority) + 1
+               FROM continuous.timeseries other
+               WHERE other.location_id = source.location_id
+                 AND other.parameter_id = source.parameter_id
+                 AND other.aggregation_type_id = source.aggregation_type_id
+                 AND other.media_id = source.media_id
+                 AND other.matrix_state_id IS NOT DISTINCT FROM source.matrix_state_id
+                 AND other.record_rate IS NOT DISTINCT FROM source.record_rate
+                 AND other.z_id IS NOT DISTINCT FROM source.z_id
+                 AND other.sub_location_id IS NOT DISTINCT FROM source.sub_location_id
+                 AND other.timeseries_type = 'forecast'
+             ), source.sensor_priority + 1),
+             source.sub_location_id, NULL, source.timezone_daily_calc, FALSE,
+             NULL, source.matrix_state_id, 'forecast', FALSE
+           FROM continuous.timeseries source
+           WHERE source.timeseries_id = $1::integer
+           RETURNING timeseries_id",
+          params = list(
+            observed,
+            paste0(
+              "ECCC PROGNOS ", model,
+              " AirTemp forecast series; source observation timeseries_id ",
+              observed, "."
+            )
+          )
+        )$timeseries_id
+        args <- list(
+          model = model,
+          variable = "AirTemp",
+          prognos_station_id = station$prognos_station_id,
+          iata_id = station$iata_id,
+          wmo_id = if (is.na(station$wmo_id)) NULL else station$wmo_id,
+          longitude = station$longitude,
+          latitude = station$latitude,
+          max_distance_km = 10,
+          value_multiplier = 1,
+          value_offset = -273.15,
+          expected_unit = "K"
+        )
+        DBI::dbExecute(
+          con,
+          "INSERT INTO continuous.timeseries_source_adapters (
+             timeseries_id, source_fx, source_fx_args, fetch_priority,
+             synchronize_priority, active, note
+           ) VALUES ($1, 'downloadECCCPrognos', $2::jsonb, 50, 50, TRUE, $3)",
+          params = list(
+            series,
+            as.character(jsonlite::toJSON(args, auto_unbox = TRUE, null = "null")),
+            paste0(
+              station$station_name, " ", model,
+              " AirTemp; Kelvin converted to degrees Celsius."
+            )
+          )
+        )
+        linked <- DBI::dbExecute(
+          con,
+          "INSERT INTO continuous.forecast_timeseries (
+             timeseries_id, model_id, observed_timeseries_id
+           )
+           SELECT $1::integer, model_id, $2::integer FROM public.models
+           WHERE lower(model_code) = lower('PROGNOS-' || $3::text)",
+          params = list(series, observed, model)
+        )
+        if (linked != 1L) {
+          stop("Patch 79 expected one public.models row for PROGNOS-", model, ".")
+        }
+        created <- created + 1L
+      }
+    }
+    list(created = created, skipped = skipped)
   }
 
   changed <- DBI::dbWithTransaction(con, {
@@ -1797,6 +1986,7 @@ local({
 
       # ==== Source adapters ================================================
       register_adapters()
+      prognos <- add_prognos_series()
 
       if (last_patch == "78") {
         DBI::dbExecute(
@@ -1833,6 +2023,23 @@ local({
       "Patch 79 set organization_code to the organization name for ",
       length(generated_codes), " existing organization(s). Replace these with ",
       "short codes (acronyms) in public.organizations."
+    )
+  }
+  if (prognos$created) {
+    message("Patch 79 created ", prognos$created, " PROGNOS forecast series.")
+  }
+  if (length(prognos$skipped) == nrow(prognos_stations)) {
+    message(
+      "No PROGNOS series were created: this database has no matching observed ",
+      "air temperature series for the Yukon stations."
+    )
+  } else if (length(prognos$skipped)) {
+    warning(
+      "No PROGNOS series were created for ",
+      paste(prognos$skipped, collapse = ", "),
+      ": no single observed air temperature series was found within 10 km. ",
+      "The rest of Patch 79 was applied.",
+      call. = FALSE
     )
   }
   if (changed) {
