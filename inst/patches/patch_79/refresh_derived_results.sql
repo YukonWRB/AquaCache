@@ -68,7 +68,7 @@ BEGIN
       LEFT JOIN public.grade_types g USING (grade_type_id)
       LEFT JOIN public.approval_types a USING (approval_type_id)
       WHERE (ids IS NULL OR r.sample_id=ANY(ids))
-        AND (d.calculation_type <> 'ion_sum'
+        AND ((d.calculation_type <> 'ion_sum' AND i.sample_fraction_id IS NULL)
              OR r.sample_fraction_id IS NOT DISTINCT FROM i.sample_fraction_id)
         AND r.reporting_basis_id IS NOT DISTINCT FROM coalesce(i.reporting_basis_id,d.reporting_basis_id)
         AND r.result_speciation_id IS NULL AND r.result_target_id IS NULL
@@ -97,7 +97,11 @@ BEGIN
              array_agg(result_id ORDER BY input_parameter_id,result_id) AS sources,
              array_agg(result_id) FILTER (WHERE share_with IS DISTINCT FROM ARRAY['public_reader']::text[]) AS restricted,
              CASE calculation_type
-               WHEN 'ratio' THEN sum(amount) FILTER (WHERE position=1 AND NOT denominator)
+               WHEN 'ratio' THEN
+                 CASE WHEN public.get_parameter_unit_id(parameter_id,matrix_state_id) =
+                           (SELECT unit_id FROM public.units WHERE unit_name='%')
+                      THEN 100 ELSE 1 END
+                                  * sum(amount) FILTER (WHERE position=1 AND NOT denominator)
                                   / nullif(sum(amount) FILTER (WHERE position=1 AND denominator),0)
                WHEN 'ion_balance' THEN 100 * sum(CASE WHEN denominator THEN -amount ELSE amount END) FILTER (WHERE position=1)
                                             / nullif(sum(amount) FILTER (WHERE position=1),0)
@@ -108,6 +112,8 @@ BEGIN
       GROUP BY sample_id,parameter_id,matrix_state_id,fraction,reporting_basis_id,calculation_type,
                needed,(same_origin AND automatic)
       HAVING bool_and(duplicate_policy <> 'skip' OR position=1)
+         -- All inputs may be optional for sums. A measured zero counts.
+         AND count(*) FILTER (WHERE position=1 AND usable) > 0
          AND count(*) FILTER (WHERE required AND position=1)=needed
          -- An upstream calculation can accompany a reported input. Keep
          -- the existing consistency check across reported inputs.
