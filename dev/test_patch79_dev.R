@@ -6,17 +6,16 @@
 # WSC wateroffice login.
 #
 # Steps
-#   1. Patch 79: applied if the database is at 78, then run again to check it is
+#   1. Patch 79, including the adapters and the PROGNOS series: applied if the
+#      database is at 78, then run again to check it is
 #      safe to rerun (commits). Schema checks follow; they write test rows and
 #      roll them back. Earlier patches must be in place already:
 #      AquaConnect(check = TRUE) offers them.
-#   2. PROGNOS setup (dev/setup_prognos_series.R): creates the 39 PROGNOS
-#      forecast series. Commits.
-#   3. PROGNOS fetch: a dry run, a live unit check, then (if COMMIT_FORECASTS)
+#   2. PROGNOS fetch: a dry run, a live unit check, then (if COMMIT_FORECASTS)
 #      a real load through getNewContinuousForecasts() for PROGNOS_MODELS,
 #      followed by checks on issue/expiry times, series start/end/last_new_data
 #      and continuous.forecasts_latest.
-#   4. WSC field visits (dev/wsc_dev_load.R) for WSC_STATIONS: field visits,
+#   3. WSC field visits (dev/wsc_dev_load.R) for WSC_STATIONS: field visits,
 #      discharge samples, cross sections linked to visits, rating curves.
 #      Committed only if COMMIT_WSC.
 
@@ -132,6 +131,18 @@ check_patch79 <- function(con) {
     nrow(adapters) == 2 && all(adapters$has_arguments) &&
       identical(adapters$forecast_update_fx[[1]], "updateECCCPrognos")
   )
+
+  series <- q(
+    "SELECT count(*)::int AS n,
+            count(DISTINCT (a.source_fx_args ->> 'prognos_station_id',
+                            a.source_fx_args ->> 'model'))::int AS pairs
+     FROM continuous.timeseries_source_adapters a
+     JOIN continuous.timeseries t USING (timeseries_id)
+     JOIN continuous.forecast_timeseries f USING (timeseries_id)
+     WHERE a.source_fx = 'downloadECCCPrognos' AND t.timeseries_type = 'forecast'"
+  )
+  message(series$n, " PROGNOS forecast series; 39 if every station matched")
+  check("One PROGNOS series per station and model", series$n == series$pairs)
 
   # ---- Behaviour checks (rolled back) ---------------------------------------------
 
@@ -504,7 +515,7 @@ local({
     },
     error = function(e) {
       stop(
-        "Step 1 failed and steps 2-4 were not run. If patch 79 itself failed, it ",
+        "Step 1 failed and steps 2 and 3 were not run. If patch 79 itself failed, it ",
         "was rolled back. Cause: ",
         conditionMessage(e),
         call. = FALSE
@@ -513,16 +524,10 @@ local({
     finally = DBI::dbDisconnect(con)
   )
 
-  # ---- 2. PROGNOS series ------------------------------------------------------------
-  message("\n==== 2. PROGNOS series ====")
-  step2 <- new.env()
-  source(file.path(AQUACACHE_DIR, "dev/setup_prognos_series.R"), local = step2)
-  step2$setup_prognos_series("dev", apply = TRUE, db_name = DB_NAME)
-
-  # ---- 3. PROGNOS fetch -------------------------------------------------------------
+  # ---- 2. PROGNOS fetch -------------------------------------------------------------
   if (RUN_PROGNOS) {
     message(
-      "\n==== 3. PROGNOS fetch (",
+      "\n==== 2. PROGNOS fetch (",
       paste(PROGNOS_MODELS, collapse = ", "),
       ") ===="
     )
@@ -749,18 +754,18 @@ local({
     DBI::dbDisconnect(con)
   }
 
-  # ---- 4. WSC field visits ------------------------------------------------------------
+  # ---- 3. WSC field visits ------------------------------------------------------------
   if (RUN_WSC) {
     message(
-      "\n==== 4. WSC field visits (",
+      "\n==== 3. WSC field visits (",
       if (COMMIT_WSC) "committed" else "dry run",
       ") ===="
     )
-    step4 <- new.env()
-    assign("DB_NAME", DB_NAME, envir = step4)
-    assign("STATIONS", WSC_STATIONS, envir = step4)
-    assign("COMMIT_DATA", COMMIT_WSC, envir = step4)
-    source(file.path(AQUACACHE_DIR, "dev/wsc_dev_load.R"), local = step4)
+    step3 <- new.env()
+    assign("DB_NAME", DB_NAME, envir = step3)
+    assign("STATIONS", WSC_STATIONS, envir = step3)
+    assign("COMMIT_DATA", COMMIT_WSC, envir = step3)
+    source(file.path(AQUACACHE_DIR, "dev/wsc_dev_load.R"), local = step3)
   }
 
   message("\nDone.")
