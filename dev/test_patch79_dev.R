@@ -10,8 +10,8 @@
 #      safe to rerun (commits). Schema checks follow; they write test rows and
 #      roll them back. Earlier patches must be in place already:
 #      AquaConnect(check = TRUE) offers them.
-#   2. Setup (dev/setup_prognos_wsc.R): registers the PROGNOS and WSC adapters
-#      and creates the 39 PROGNOS forecast series. Commits.
+#   2. PROGNOS setup (dev/setup_prognos_series.R): creates the 39 PROGNOS
+#      forecast series. Commits.
 #   3. PROGNOS fetch: a dry run, a live unit check, then (if COMMIT_FORECASTS)
 #      a real load through getNewContinuousForecasts() for PROGNOS_MODELS,
 #      followed by checks on issue/expiry times, series start/end/last_new_data
@@ -119,6 +119,19 @@ check_patch79 <- function(con) {
             to_regclass('continuous.forecasts_latest') AS latest_view"
   ))
   print(q("SELECT organization_code, name FROM public.organizations ORDER BY organization_code"))
+
+  adapters <- q(
+    "SELECT source_fx, forecast_update_fx, argument_schema IS NOT NULL AS has_arguments
+     FROM public.source_adapter_capabilities
+     WHERE (source_fx, data_domain) IN (
+       ('downloadECCCPrognos', 'continuous'), ('downloadWSCFieldVisits', 'discrete'))
+     ORDER BY source_fx"
+  )
+  check(
+    "PROGNOS and WSC adapters registered",
+    nrow(adapters) == 2 && all(adapters$has_arguments) &&
+      identical(adapters$forecast_update_fx[[1]], "updateECCCPrognos")
+  )
 
   # ---- Behaviour checks (rolled back) ---------------------------------------------
 
@@ -500,11 +513,11 @@ local({
     finally = DBI::dbDisconnect(con)
   )
 
-  # ---- 2. Adapters and PROGNOS series -----------------------------------------------
-  message("\n==== 2. Adapters and PROGNOS series ====")
+  # ---- 2. PROGNOS series ------------------------------------------------------------
+  message("\n==== 2. PROGNOS series ====")
   step2 <- new.env()
-  source(file.path(AQUACACHE_DIR, "dev/setup_prognos_wsc.R"), local = step2)
-  step2$setup_prognos_wsc("dev", apply = TRUE, db_name = DB_NAME)
+  source(file.path(AQUACACHE_DIR, "dev/setup_prognos_series.R"), local = step2)
+  step2$setup_prognos_series("dev", apply = TRUE, db_name = DB_NAME)
 
   # ---- 3. PROGNOS fetch -------------------------------------------------------------
   if (RUN_PROGNOS) {

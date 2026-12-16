@@ -9,8 +9,8 @@
 #  - continuous.rating_curves.source_system / source_curve_id: identify curves
 #    imported from an external system (e.g. WSC rating table "18.00"), unique
 #    per location, so re-downloads match on an id instead of description text
-# Registering the downloadWSCFieldVisits adapter is provider setup, kept out
-# of the numbered patch like PROGNOS: see inst/patches/DEV_patch_wsc_field_visits.R.
+#  - public.source_adapter_capabilities: registers downloadWSCFieldVisits, so
+#    samples loaded by wscWriteToAC() carry WSC's measurement id
 #
 # Station asset lifecycle metadata (the "Station Metadata Asset Lifecycle
 # Management" workbook; was inst/patches/dev_patch_lifecycle.R, rebased onto
@@ -53,9 +53,10 @@
 #    default) unless the writer sets it; a statement trigger deletes expired
 #    rows after each write, replacing the fixed two-week cleanup
 #  - forecasts are no longer audit-logged (reloadable, high-volume output)
-# The PROGNOS adapter itself is registered by inst/patches/DEV_patch_prognos.R.
+#  - public.source_adapter_capabilities: registers downloadECCCPrognos, with
+#    updateECCCPrognos as its forecast updater
 # Yukon forecast series and their adapter assignments are site data, set up by
-# dev/setup_prognos_wsc.R, not by a patch.
+# dev/setup_prognos_series.R, not by a patch.
 #
 # Every step checks the catalogue first, so the patch also applies cleanly to a
 # development database that already received some of the draft changes.
@@ -165,6 +166,181 @@ local({
         "CREATE OR REPLACE TRIGGER audit_", table,
         "_trigger AFTER INSERT OR UPDATE OR DELETE ON ", qualified,
         " FOR EACH ROW EXECUTE FUNCTION audit.if_modified_func()"
+      )
+    )
+  }
+
+  # Source adapters for ECCC PROGNOS forecasts and WSC field visits. Existing rows
+  # keep their settings, including whether the adapter is enabled. No timeseries
+  # or sample series is assigned here.
+  register_adapters <- function() {
+    user <- function(
+      name,
+      label,
+      help,
+      type = "character",
+      default = NULL,
+      choices = NULL,
+      advanced = FALSE
+    ) {
+      AquaCache::sourceAdapterArgument(
+        name,
+        "user",
+        help,
+        label = label,
+        value_type = type,
+        control = if (!is.null(choices)) {
+          "select"
+        } else if (type == "numeric") {
+          "numeric"
+        } else {
+          "text"
+        },
+        default = default,
+        choices = choices,
+        advanced = advanced
+      )
+    }
+    updates <- list(
+      user(
+        "model",
+        "PROGNOS model",
+        "Forecast model used for this series.",
+        default = "HRDPS",
+        choices = c("HRDPS", "RDPS", "GDPS")
+      ),
+      user(
+        "variable",
+        "Forecast variable",
+        "Use the variable code published by GeoMet.",
+        default = "AirTemp"
+      ),
+      user(
+        "prognos_station_id",
+        "PROGNOS station ID",
+        "Numeric station identifier published in the GeoMet forecast record."
+      ),
+      user(
+        "iata_id",
+        "Airport or station code",
+        "Optional alternative station identifier.",
+        advanced = TRUE
+      ),
+      user(
+        "wmo_id",
+        "WMO station ID",
+        "Optional alternative station identifier.",
+        advanced = TRUE
+      ),
+      user(
+        "data_provider",
+        "Station data provider",
+        "When using an alternate identifier, MSC selects Canadian station codes first.",
+        advanced = TRUE
+      ),
+      user(
+        "longitude",
+        "Station longitude",
+        "Longitude used to restrict and validate station matching.",
+        type = "numeric",
+        advanced = TRUE
+      ),
+      user(
+        "latitude",
+        "Station latitude",
+        "Latitude used to restrict and validate station matching.",
+        type = "numeric",
+        advanced = TRUE
+      ),
+      user(
+        "max_distance_km",
+        "Maximum station distance (km)",
+        "Maximum distance for station matching when coordinates are supplied.",
+        type = "numeric",
+        default = 10,
+        advanced = TRUE
+      ),
+      user(
+        "value_multiplier",
+        "Value multiplier",
+        "Multiplier applied before saving forecast values.",
+        type = "numeric",
+        default = 1,
+        advanced = TRUE
+      ),
+      user(
+        "value_offset",
+        "Value offset",
+        "Offset applied after the multiplier. For Kelvin to Celsius use -273.15.",
+        type = "numeric",
+        default = 0,
+        advanced = TRUE
+      ),
+      user(
+        "expected_unit",
+        "Expected provider unit",
+        "Unit ECCC must send values in, checked before conversion (e.g. K). Values in another unit are not loaded. Left empty, a -273.15 offset implies K.",
+        advanced = TRUE
+      )
+    )
+
+    DBI::dbExecute(
+      con,
+      "INSERT INTO public.source_adapter_capabilities AS capabilities (
+         source_fx, data_domain, adapter_kind, enabled, note, forecast_update_fx
+       ) VALUES (
+         'downloadECCCPrognos', 'continuous', 'standard', TRUE,
+         'ECCC PROGNOS station forecasts written to continuous.forecasts.',
+         'updateECCCPrognos'
+       )
+       ON CONFLICT (source_fx, data_domain) DO UPDATE
+       SET forecast_update_fx = EXCLUDED.forecast_update_fx
+       WHERE capabilities.forecast_update_fx IS DISTINCT FROM EXCLUDED.forecast_update_fx"
+    )
+
+    capability <- AquaCache::getSourceAdapterCapabilities(
+      con,
+      source_fx = "downloadECCCPrognos",
+      data_domain = "continuous",
+      enabled_only = FALSE
+    )
+    arguments <- capability$argument_schema[[1L]]$arguments
+    names(arguments) <- vapply(arguments, function(argument) argument$name, character(1))
+    arguments[vapply(updates, function(argument) argument$name, character(1))] <- updates
+    AquaCache::registerSourceAdapterArguments(
+      con,
+      source_fx = "downloadECCCPrognos",
+      data_domain = "continuous",
+      arguments = unname(arguments)
+    )
+
+    DBI::dbExecute(
+      con,
+      "INSERT INTO public.source_adapter_capabilities (
+         source_fx, data_domain, adapter_kind, enabled, note
+       ) VALUES (
+         'downloadWSCFieldVisits', 'discrete', 'standard', TRUE,
+         'WSC wateroffice field visits (discharge and water level), loaded by wscWriteToAC().'
+       )
+       ON CONFLICT (source_fx, data_domain) DO NOTHING"
+    )
+    # Both arguments are supplied by the loading script, so clients show them as
+    # read-only documentation rather than as settings for a sample series.
+    AquaCache::registerSourceAdapterArguments(
+      con,
+      source_fx = "downloadWSCFieldVisits",
+      data_domain = "discrete",
+      arguments = list(
+        AquaCache::sourceAdapterArgument(
+          "stations",
+          "runtime",
+          "WSC station numbers (e.g. 09AC001), passed by the script that downloads the visits and saves them with wscWriteToAC(). Not for scheduled sample series."
+        ),
+        AquaCache::sourceAdapterArgument(
+          "session",
+          "environment",
+          "WSC wateroffice partner login. When not supplied, wscSession() logs in with WS_USRNM and WS_PWD from the R environment."
+        )
       )
     )
   }
@@ -1619,6 +1795,9 @@ local({
              updated_at = EXCLUDED.updated_at"
       )
 
+      # ==== Source adapters ================================================
+      register_adapters()
+
       if (last_patch == "78") {
         DBI::dbExecute(
           con,
@@ -1659,7 +1838,8 @@ local({
   if (changed) {
     message(
       "Patch 79 applied: WSC field visit links and rating curve sources, ",
-      "organization codes, forecast models and timeseries, and station asset lifecycle metadata."
+      "organization codes, forecast models and timeseries, station asset lifecycle ",
+      "metadata, and the PROGNOS and WSC field visit adapters."
     )
   } else {
     message("Patch 79 is already applied; any missing additions were brought up to date.")
