@@ -43,7 +43,7 @@ DO $check$
 BEGIN
   IF EXISTS (SELECT FROM discrete.results r JOIN discrete.result_types t USING(result_type_id)
              WHERE t.result_type='aquacache') THEN
-    RAISE EXCEPTION 'The aquacache result type already has reported rows. Review before applying patch 80.';
+    RAISE EXCEPTION 'The aquacache result type already has reported rows. Review before applying patch 79.';
   END IF;
 END
 $check$;
@@ -168,7 +168,7 @@ BEGIN
     'discrete.get_sample_val(integer,integer,integer,integer,integer,integer,text,numeric,jsonb,integer)'::regprocedure);
   needle := 'CASE WHEN count(*) = 1 THEN max(r.result) ELSE NULL::NUMERIC END';
   IF strpos(definition,needle)=0 THEN
-    RAISE EXCEPTION 'Unexpected get_sample_val definition in patch 80';
+    RAISE EXCEPTION 'Unexpected get_sample_val definition in patch 79';
   END IF;
   EXECUTE replace(definition,needle,
     'CASE WHEN count(*) FILTER (WHERE r.derived_from IS NOT NULL) = 1 THEN max(r.result) FILTER (WHERE r.derived_from IS NOT NULL)
@@ -177,7 +177,7 @@ BEGIN
   definition := pg_get_functiondef('criteria.guideline_get_input_value(integer,integer)'::regprocedure);
   needle := 'END AS preference_rank';
   IF cardinality(string_to_array(definition,needle)) <> 4 THEN
-    RAISE EXCEPTION 'Unexpected guideline_get_input_value definition in patch 80';
+    RAISE EXCEPTION 'Unexpected guideline_get_input_value definition in patch 79';
   END IF;
   EXECUTE replace(definition,needle,
     'END * 2 + CASE WHEN r.derived_from IS NOT NULL THEN 0 ELSE 1 END AS preference_rank');

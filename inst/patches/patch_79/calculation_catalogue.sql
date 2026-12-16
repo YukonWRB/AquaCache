@@ -32,7 +32,7 @@ BEGIN
   IF NOT EXISTS (SELECT FROM discrete.result_value_types WHERE result_value_type='Calculated')
      OR (SELECT count(*) FROM public.grade_types WHERE grade_type_code IN ('N','MISS')) <> 2
      OR NOT EXISTS (SELECT FROM public.approval_types WHERE approval_type_code='RR') THEN
-    RAISE EXCEPTION 'Patch 80 requires Calculated, grades N and MISS, and approval RR. Check the catalogue.';
+    RAISE EXCEPTION 'Patch 79 requires Calculated, grades N and MISS, and approval RR. Check the catalogue.';
   END IF;
 END
 $check$;

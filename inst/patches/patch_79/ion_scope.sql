@@ -1,5 +1,5 @@
 -- Stage the registry in this transaction and validate/backfill once at the
--- end. Earlier 80 installations already have the statement triggers.
+-- end. Earlier 79 installations already have the statement triggers.
 LOCK TABLE discrete.results IN SHARE ROW EXCLUSIVE MODE;
 DROP TRIGGER IF EXISTS derive_on_definition ON discrete.derived_parameters;
 DROP TRIGGER IF EXISTS derive_on_inputs ON discrete.derived_parameter_inputs;

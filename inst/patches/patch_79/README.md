@@ -1,4 +1,4 @@
-# Patch 80 — location media defaults and stored derived parameters
+# Patch 79 — location media defaults and stored derived parameters
 
 ## Location media
 
@@ -19,12 +19,12 @@ nonempty `derived_from` array. Source synchronization distinguishes them
 from lab and field results using the existing result type key. For manual entry and import mapping choices, use
 `can_report` below. Keep all parameters in plot and report selectors.
 
-Patch 80 rejects alternate spellings of `aquacache` that differ only in case
+Patch 79 rejects alternate spellings of `aquacache` that differ only in case
 or surrounding whitespace. It protects the `Calculated` value type and the
 exclusion codes `N` and `MISS` (grade) and `RR` (approval). Change the grade
 or approval on the measurement to recalculate a sample. The patch stops if
 required entries are missing or a conflicting origin already exists.
-Upgrading an earlier installation of 80 assigns liquid to existing rules,
+Upgrading an earlier installation of 79 assigns liquid to existing rules,
 enables reported ratios and inorganic nitrogen, and adds either rule if the
 earlier seed skipped it. The upgrade adds the extended ion suite and
 reconciles historical results once after validating the full registry. A repeat
@@ -48,13 +48,19 @@ still apply. Plot and report UI changes are separate work.
 
 The seed resolves names on each cluster. It preserves existing reported rows
 and mappings for mixed parameters. For derived-only parameters it skips an
-output with direct data or mappings. Review migration warnings for missing
+output with direct data or mappings, except for the EQWin mercury percentage.
+The one-time migration deletes **all** results and import mappings for that
+percentage alone, regardless of origin, then recalculates it from eligible
+measurements. It records the retirement in `information.version_info` so
+removing the definition later cannot cause a repeat cleanup.
+Review migration warnings for missing
 catalogue entries. The existing analytical uniqueness constraint already includes
 `result_type_id` and remains intact. Allow for a results table lock and
 historical backfill.
 
 | Output | Inputs and rules |
 | --- | --- |
+| Percentage of Methyl Mercury in Total Mercury (1408, derived only) | 100 × methylmercury(1+) (1106) / mercury (1105). Both must be liquid, total fraction, and expressed on the same Hg mass basis. Missing inputs and zero denominators yield no result. |
 | Nonylphenol, toxicity equivalents (new) | Nonylphenol (522) + 0.5 times each of 249, 523, 252, 251 and 250. Only the parent is required. An absent ethoxylate contributes zero. |
 | Sum of cations (1149, mixed) | Dissolved calcium, magnesium, sodium and potassium converted to meq/L. |
 | Sum of anions (1148, mixed) | Total alkalinity at fixed pH 4.5 as CaCO3 plus dissolved chloride, sulfate and nitrate as N converted to meq/L. |
@@ -191,9 +197,16 @@ methods can share a result type. Field and lab inputs cannot be pooled.
 - Edit definitions and inputs together in a transaction. Start inactive,
   specify the expected input count, insert the inputs and allowed matrices,
   then activate.
-  A weighted sum supports negative coefficients. For ratios mark each
-  denominator input with `denominator = true`. At least one required
-  numerator is mandatory. All three tables use `audit.general_log` for history.
+  Weighted sums and ion sums can have entirely optional inputs. At least
+  one usable measurement must contribute, including a measured zero.
+  Missing inputs are skipped. Set `omit_unusable` to skip unusable optional
+  measurements too. A weighted sum supports negative coefficients.
+  Ratios need at least one mandatory numerator and mandatory denominator inputs
+  marked with `denominator = true`. A percentage output automatically scales
+  the ratio by 100. Use coefficients of 1 for a simple percentage. To restrict
+  a ratio to one fraction, set it on every input. Otherwise leave all fractions
+  unset to evaluate matching fractions separately. Ion balances require both sums.
+  All three tables use `audit.general_log` for history.
 
 ## Additional catalogue candidates
 

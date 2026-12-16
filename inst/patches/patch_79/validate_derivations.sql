@@ -39,13 +39,16 @@ BEGIN
     HAVING m.matrix_state_code IS NULL
        OR (d.calculation_type IN ('ion_sum','ion_balance') AND m.matrix_state_code <> 'liquid')
        OR count(i.input_parameter_id) <> d.expected_inputs
-       OR NOT bool_or(i.required AND NOT i.denominator)
+       OR (d.calculation_type = 'ratio' AND NOT bool_or(i.required AND NOT i.denominator))
        OR bool_or(i.denominator) <> (d.calculation_type IN ('ratio','ion_balance'))
        OR resolved.output_unit IS NULL OR count(resolved.input_unit) <> d.expected_inputs
        OR min(resolved.input_unit) <> max(resolved.input_unit)
        OR (d.calculation_type = 'weighted_sum' AND min(resolved.input_unit) <> resolved.output_unit)
-       OR (d.calculation_type = 'ratio' AND resolved.output_unit IS DISTINCT FROM
-           (SELECT unit_id FROM public.units WHERE unit_name = 'ratio'))
+       OR (d.calculation_type = 'ratio' AND (
+             resolved.output_unit NOT IN (SELECT unit_id FROM public.units WHERE unit_name IN ('ratio','%'))
+             OR (count(i.sample_fraction_id) > 0 AND (
+                  NOT p.sample_fraction OR count(i.sample_fraction_id) <> d.expected_inputs
+                  OR min(i.sample_fraction_id) <> max(i.sample_fraction_id)))))
        OR (d.calculation_type = 'ion_balance' AND (
              d.expected_inputs <> 2 OR NOT bool_and(i.required AND i.coefficient = 1)
              OR resolved.output_unit IS DISTINCT FROM (SELECT unit_id FROM public.units WHERE unit_name = '%')
@@ -59,7 +62,8 @@ BEGIN
                         OR src.endpoint <> (i.endpoint_ph IS NOT NULL))))
        OR (d.calculation_type <> 'ion_sum' AND
            bool_or(src.sample_fraction <> p.sample_fraction OR src.reporting_basis <> p.reporting_basis
-                   OR i.sample_fraction_id IS NOT NULL OR i.reporting_basis_id IS NOT NULL
+                   OR (d.calculation_type <> 'ratio' AND i.sample_fraction_id IS NOT NULL)
+                   OR i.reporting_basis_id IS NOT NULL
                    OR i.endpoint_ph IS NOT NULL))
        OR p.reporting_basis <> (d.reporting_basis_id IS NOT NULL)
        OR p.result_target OR p.result_speciation OR p.endpoint
@@ -76,7 +80,7 @@ CREATE OR REPLACE TRIGGER derive_on_definition AFTER INSERT OR UPDATE OR DELETE 
 CREATE OR REPLACE TRIGGER derive_on_inputs AFTER INSERT OR UPDATE OR DELETE ON discrete.derived_parameter_inputs
   FOR EACH STATEMENT EXECUTE FUNCTION discrete.derive_after_rule_change();
 
-CREATE TRIGGER derive_on_matrices AFTER INSERT OR UPDATE OR DELETE ON discrete.derived_parameter_matrices
+CREATE OR REPLACE TRIGGER derive_on_matrices AFTER INSERT OR UPDATE OR DELETE ON discrete.derived_parameter_matrices
   FOR EACH STATEMENT EXECUTE FUNCTION discrete.derive_after_rule_change();
 
 -- Avoid silently changing a calculation's units or chemical scope between

@@ -9,10 +9,10 @@ local({
       )$allowed
     )
   ) {
-    stop("Patch 80 requires a postgres connection.")
+    stop("Patch 79 requires a postgres connection.")
   }
   if (AquaCache::dbTransCheck(con)) {
-    stop("Finish the current transaction before applying Patch 80.")
+    stop("Finish the current transaction before applying Patch 79.")
   }
 
   changed <- DBI::dbWithTransaction(con, {
@@ -22,16 +22,16 @@ local({
       "SELECT version FROM information.version_info
        WHERE item = 'Last patch number' FOR UPDATE"
     )$version
-    if (length(last_patch) != 1L || !last_patch %in% c("79", "80")) {
-      stop("Patch 80 requires a database at Patch 79.")
+    if (length(last_patch) != 1L || !last_patch %in% c("78", "79")) {
+      stop("Patch 79 requires a database at Patch 78 or 79.")
     }
     # Upgrade earlier test installations without replacing their definitions.
-    needs_guards <- last_patch == "79" ||
+    needs_guards <- last_patch == "78" ||
       DBI::dbGetQuery(
         con,
         "SELECT to_regprocedure('discrete.guard_calculation_code()') IS NULL AS missing"
       )$missing
-    needs_scope <- last_patch == "79" ||
+    needs_scope <- last_patch == "78" ||
       DBI::dbGetQuery(
         con,
         "SELECT to_regclass('discrete.derived_parameter_matrices') IS NULL AS missing"
@@ -45,9 +45,17 @@ local({
              AND attname='omit_unusable' AND NOT attisdropped
          ) AS missing"
       )$missing
-    if (needs_guards || needs_ions) {
+    # Track the destructive EQWin retirement separately from the editable
+    # registry. Deleting the formula later must never re-arm the cleanup.
+    needs_mercury <- DBI::dbGetQuery(
+      con,
+      "SELECT NOT EXISTS (
+         SELECT FROM information.version_info WHERE item='EQWin mercury percentage retired'
+       ) AS missing"
+    )$missing
+    if (needs_guards || needs_ions || needs_mercury) {
       files <- c(
-        if (last_patch == "79") {
+        if (last_patch == "78") {
           c("location_media.sql", "derived_parameters.sql")
         },
         if (needs_guards) "calculation_catalogue.sql",
@@ -55,12 +63,14 @@ local({
         if (needs_ions) "ion_scope.sql",
         "refresh_derived_results.sql",
         if (needs_scope) "seed.sql",
-        if (needs_ions) c("extended_ions.sql", "validate_derivations.sql")
+        if (needs_ions) "extended_ions.sql",
+        if (needs_mercury) "mercury.sql",
+        "validate_derivations.sql"
       )
       for (file in files) {
         path <- system.file(
           "patches",
-          "patch_80",
+          "patch_79",
           file,
           package = "AquaCache",
           mustWork = TRUE
@@ -71,10 +81,10 @@ local({
           immediate = TRUE
         )
       }
-      if (last_patch == "79") {
+      if (last_patch == "78") {
         DBI::dbExecute(
           con,
-          "UPDATE information.version_info SET version = '80'
+          "UPDATE information.version_info SET version = '79'
            WHERE item = 'Last patch number'"
         )
       }
@@ -85,7 +95,7 @@ local({
         params = list(as.character(utils::packageVersion("AquaCache")))
       )
     }
-    needs_guards || needs_ions
+    needs_guards || needs_ions || needs_mercury
   })
-  message(if (changed) "Patch 80 applied." else "Patch 80 is already applied.")
+  message(if (changed) "Patch 79 applied." else "Patch 79 is already applied.")
 })

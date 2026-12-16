@@ -17,7 +17,7 @@ DECLARE
   dissolved_id integer;
   total_id integer;
   new_rules integer[] := '{}';
-  upgrading boolean := (SELECT version='80' FROM information.version_info WHERE item='Last patch number');
+  upgrading boolean := (SELECT version='79' FROM information.version_info WHERE item='Last patch number');
 BEGIN
   -- Historical catalogues use both Canadian and US spellings.
   SELECT param_name INTO sulfate_name FROM public.parameters

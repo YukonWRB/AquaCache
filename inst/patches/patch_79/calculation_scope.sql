@@ -1,4 +1,4 @@
--- Older installations of patch 80 generated liquid rows only.
+-- Older installations of patch 79 generated liquid rows only.
 ALTER TABLE discrete.derived_parameters ADD COLUMN duplicate_policy text NOT NULL
   DEFAULT 'skip' CHECK (duplicate_policy IN ('skip','mean','min','max'));
 COMMENT ON COLUMN discrete.derived_parameters.duplicate_policy IS

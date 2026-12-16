@@ -1,3 +1,135 @@
+test_that("mercury percentage replaces EQWin results and mappings exactly once", {
+     con <- connect_test()
+     on.exit(cleanup_postgres_session(con), add = TRUE)
+     query <- function(sql) DBI::dbGetQuery(con, sql)
+     run <- function(sql) DBI::dbExecute(con, sql, immediate = TRUE)
+     skip_if_not(
+          query(
+               "SELECT to_regclass('discrete.derived_parameters') IS NOT NULL ok"
+          )$ok,
+          "Requires patch 79"
+     )
+     DBI::dbBegin(con)
+     on.exit(DBI::dbRollback(con), add = TRUE, after = FALSE)
+     read_percentage <- function() {
+          query(
+               "SELECT result_id,result,cardinality(derived_from) AS sources
+           FROM discrete.results WHERE parameter_id=1408 AND sample_id=1"
+          )
+     }
+     expect_true(
+          query(
+               "SELECT active AND NOT allow_reported AS ok
+           FROM discrete.derived_parameters WHERE parameter_id=1408"
+          )$ok
+     )
+     # Recreate the pre-migration state only inside this rollback fixture.
+     skip_if_not(
+          query("SELECT current_user='postgres' ok")$ok,
+          "Migration requires postgres"
+     )
+     run("DELETE FROM discrete.derived_parameters WHERE parameter_id=1408")
+     run(
+          "DELETE FROM information.version_info WHERE item='EQWin mercury percentage retired'"
+     )
+     run(
+          "INSERT INTO discrete.results(sample_id,parameter_id,result_type_id,matrix_state_id,sample_fraction_id,result)
+          SELECT 1,p,2,1,sample_fraction_id,v FROM discrete.sample_fractions
+          CROSS JOIN (VALUES (1408,99),(1105,0.002),(1106,0.0005)) x(p,v)
+          WHERE sample_fraction='total'"
+     )
+     run(
+          "INSERT INTO discrete.import_parameter_mappings
+            (import_source_id,source_match,parameter_id,result_type_id,sample_fraction_id,matrix_state_id,active)
+          SELECT import_source_id,jsonb_build_object('analyte','legacy-'||p),p,2,sample_fraction_id,1,false
+          FROM discrete.import_sources CROSS JOIN discrete.sample_fractions
+          CROSS JOIN (VALUES (1408),(1105)) x(p)
+          WHERE source_code='aquacache_standard' AND sample_fraction='total'"
+     )
+     migrate <- function(file) {
+          path <- system.file(
+               "patches",
+               "patch_79",
+               file,
+               package = "AquaCache",
+               mustWork = TRUE
+          )
+          run(paste(readLines(path, warn = FALSE), collapse = "\n"))
+     }
+     migrate("mercury.sql")
+     migrate("validate_derivations.sql")
+     first <- read_percentage()
+     expect_equal(first$result, 25)
+     expect_equal(first$sources, 2L)
+     expect_equal(
+          query(
+               "SELECT parameter_id FROM discrete.import_parameter_mappings
+           WHERE parameter_id=1408 OR source_match->>'analyte'='legacy-1105'"
+          )$parameter_id,
+          1105L
+     )
+     migrate("mercury.sql")
+     expect_identical(read_percentage(), first)
+     run(
+          "UPDATE discrete.results SET result=0 WHERE sample_id=1 AND parameter_id=1105"
+     )
+     expect_equal(nrow(read_percentage()), 0L)
+     run(
+          "UPDATE discrete.results SET result=0.001 WHERE sample_id=1 AND parameter_id=1105"
+     )
+     expect_equal(read_percentage()$result, 50)
+     run(
+          "UPDATE discrete.results SET sample_fraction_id=5
+          WHERE sample_id=1 AND parameter_id IN (1105,1106)"
+     )
+     expect_equal(nrow(read_percentage()), 0L)
+     expect_error(
+          run(
+               "INSERT INTO discrete.results(sample_id,parameter_id,result_type_id,matrix_state_id,sample_fraction_id,result)
+           VALUES (1,1408,2,1,5,99)"
+          ),
+          "derived"
+     )
+})
+
+test_that("an entirely optional sum needs one usable measurement", {
+     con <- connect_test()
+     on.exit(cleanup_postgres_session(con), add = TRUE)
+     query <- function(sql) DBI::dbGetQuery(con, sql)
+     run <- function(sql) DBI::dbExecute(con, sql)
+     skip_if_not(
+          query(
+               "SELECT to_regclass('discrete.derived_parameters') IS NOT NULL ok"
+          )$ok,
+          "Requires patch 79"
+     )
+     DBI::dbBegin(con)
+     on.exit(DBI::dbRollback(con), add = TRUE, after = FALSE)
+     result <- function() {
+          query(
+               "SELECT result FROM discrete.results JOIN public.parameters USING(parameter_id)
+           WHERE sample_id=1 AND param_name='nonylphenol, toxicity equivalents'"
+          )$result
+     }
+     run(
+          "UPDATE discrete.derived_parameter_inputs SET required=false, omit_unusable=true
+          WHERE parameter_id=(SELECT parameter_id FROM public.parameters
+                              WHERE param_name='nonylphenol, toxicity equivalents')"
+     )
+     expect_length(result(), 0L)
+     run(
+          "INSERT INTO discrete.results(sample_id,parameter_id,result_type_id,matrix_state_id,result)
+          VALUES (1,523,2,1,10)"
+     )
+     expect_equal(result(), 5)
+     run(
+          "UPDATE discrete.results SET result=0 WHERE sample_id=1 AND parameter_id=523"
+     )
+     expect_equal(result(), 0)
+     run("DELETE FROM discrete.results WHERE sample_id=1 AND parameter_id=523")
+     expect_length(result(), 0L)
+})
+
 test_that("stored derivations follow measurements, visibility and rule edits", {
      con <- connect_test()
      on.exit(cleanup_postgres_session(con), add = TRUE)
