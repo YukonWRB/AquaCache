@@ -11,7 +11,7 @@
 #   aquacachePostgresUser, aquacachePostgresPass  postgres role
 #   WS_USRNM, WS_PWD                              WSC wateroffice login
 #
-# Needs patch 79 and the WSC adapter, set up by dev/setup_prognos_wsc.R --apply.
+# Needs patch 79, which also registers the WSC adapter.
 # With COMMIT_DATA <- FALSE the data write is a dry run (rolled back).
 
 # ---- Settings -------------------------------------------------------------------
@@ -117,7 +117,7 @@ if (!ready$patch_79) stop(DB_NAME, " does not have patch 79. Apply it first.")
 if (!ready$adapter) {
   stop(
     "The WSC adapter is not registered on ", DB_NAME,
-    ". Run dev/setup_prognos_wsc.R --apply first."
+    ". Run inst/patches/patch_79.R again to add it."
   )
 }
 

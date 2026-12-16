@@ -1,21 +1,20 @@
-# Register the ECCC PROGNOS and WSC field visit adapters, and create the 39
-# PROGNOS forecast series (13 Yukon stations x HRDPS, RDPS, GDPS) with their
-# adapters and continuous.forecast_timeseries rows. Needs patch 79.
+# Create the 39 ECCC PROGNOS forecast series (13 Yukon stations x HRDPS, RDPS,
+# GDPS) with their adapter assignments and continuous.forecast_timeseries rows.
+# Needs patch 79, which registers the PROGNOS adapter.
 #
-#   Rscript dev/setup_prognos_wsc.R                        # check dev
-#   Rscript dev/setup_prognos_wsc.R --apply                # set up dev
-#   Rscript dev/setup_prognos_wsc.R --target=prod          # check production
-#   Rscript dev/setup_prognos_wsc.R --target=prod --apply  # set up production
+#   Rscript dev/setup_prognos_series.R                        # check dev
+#   Rscript dev/setup_prognos_series.R --apply                # set up dev
+#   Rscript dev/setup_prognos_series.R --target=prod          # check production
+#   Rscript dev/setup_prognos_series.R --target=prod --apply  # set up production
 #
 # Without --apply it only runs read-only queries: it compares the 13 hard-coded
 # observation series with the database and lists what does not match.
-# With --apply the two registrations commit first, each on its own
-# (inst/patches/DEV_patch_prognos.R and DEV_patch_wsc_field_visits.R). The
-# series are then created in one transaction, so a failure there leaves no
+# With --apply the series are created in one transaction, so a failure leaves no
 # partial set. Safe to rerun.
 #
-# These are site data and provider setup, so they are kept out of patch 79. The
-# script loads no forecasts (dev/run_forecast_update.R) and no WSC visits
+# These are site data tied to this database's timeseries ids, so they are kept
+# out of patch 79, which every AquaCache database receives. The script loads no
+# forecasts (dev/run_forecast_update.R) and no WSC visits
 # (dev/wsc_dev_load.R).
 #
 # Credentials from ~/.Renviron: aquacacheHostDev and aquacachePortDev, or
@@ -249,7 +248,7 @@ check_prognos_stations <- function(stations, found, max_distance_km) {
   stations
 }
 
-setup_prognos_wsc <- function(
+setup_prognos_series <- function(
   target = c("dev", "prod"),
   apply = FALSE,
   db_name = "aquacache",
@@ -339,9 +338,6 @@ setup_prognos_wsc <- function(
 
   # ---- Changes ----
   DBI::dbExecute(con, "SET default_transaction_read_only = off")
-  for (file in c("DEV_patch_prognos.R", "DEV_patch_wsc_field_visits.R")) {
-    source(file.path(AQUACACHE_DIR, "inst/patches", file), local = TRUE)
-  }
   DBI::dbWithTransaction(con, {
     DBI::dbExecute(con, "SET LOCAL lock_timeout = '5s'")
     for (statement in prognos_workflow_sql()) DBI::dbExecute(con, statement)
@@ -359,7 +355,7 @@ setup_prognos_wsc <- function(
       stop("Expected ", 3L * nrow(stations), " PROGNOS series, found ", made, ". Rolled back.")
     }
   })
-  message("Committed: both adapters registered and ", 3L * nrow(stations), " PROGNOS series set up.")
+  message("Committed: ", 3L * nrow(stations), " PROGNOS series set up.")
   invisible(TRUE)
 }
 
@@ -367,7 +363,7 @@ if (sys.nframe() == 0L) {
   args <- commandArgs(trailingOnly = TRUE)
   unknown <- args[!args %in% c("--apply", "--target=dev", "--target=prod")]
   if (length(unknown)) stop("Unknown argument: ", paste(unknown, collapse = ", "))
-  setup_prognos_wsc(
+  setup_prognos_series(
     target = if ("--target=prod" %in% args) "prod" else "dev",
     apply = "--apply" %in% args
   )
