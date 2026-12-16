@@ -23,7 +23,8 @@ downloadECCCPrognos(
   longitude = NULL,
   latitude = NULL,
   value_multiplier = 1,
-  value_offset = 0
+  value_offset = 0,
+  expected_unit = NULL
 )
 }
 \arguments{
@@ -59,6 +60,9 @@ for a single configured series when \code{stations} is omitted.}
 
 \item{value_multiplier, value_offset}{Optional multiplier and offset for the
 returned forecast values. The defaults preserve provider values.}
+
+\item{expected_unit}{Optional unit the provider values must arrive in (e.g.
+\code{"K"}), checked before any conversion. A different unit is an error.}
 }
 \value{
 A data frame with AquaCache \code{location_id}, model, model run time,

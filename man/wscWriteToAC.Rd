@@ -43,7 +43,7 @@ each with \code{field_visit_id} set (a sample already stored is skipped);
 values changed; new measurements are inserted. A measurement whose location
 and time are already taken by a cross section from another source is
 skipped and counted. When field visits are written and the
-\code{field_visit_id} column exists (patch 76), it is set too;
+\code{field_visit_id} column exists (patch 79), it is set too;
 \item \code{continuous.rating_curves} and their \code{rating_curve_points}: a curve with the
 same location and description is left untouched, and a curve whose validity
 overlaps another curve for the same location and parameters is skipped with

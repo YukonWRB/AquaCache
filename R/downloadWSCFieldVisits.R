@@ -743,6 +743,8 @@ wscRatingCurvesToAC <- function(rc, con) {
     approval = ids$approved,
     description = paste("WSC rating table", rc$curves$curve),
     notes = paste0(wsc_period, "; ", source),
+    source_system = "WSC wateroffice", # patch 79; dropped on older databases
+    source_curve_id = rc$curves$curve,
     stringsAsFactors = FALSE
   )
   key <- c("station", "curve")
@@ -783,7 +785,7 @@ wscRatingCurvesToAC <- function(rc, con) {
 #'   values changed; new measurements are inserted. A measurement whose location
 #'   and time are already taken by a cross section from another source is
 #'   skipped and counted. When field visits are written and the
-#'   `field_visit_id` column exists (patch 76), it is set too;
+#'   `field_visit_id` column exists (patch 79), it is set too;
 #' - `continuous.rating_curves` and their `rating_curve_points`: a curve with the
 #'   same location and description is left untouched, and a curve whose validity
 #'   overlaps another curve for the same location and parameters is skipped with
@@ -847,7 +849,7 @@ wscWriteToAC <- function(
        AND column_name = 'field_visit_id'"
   )) > 0
   if (!is.null(field_visits) && !link_xs) {
-    message("discrete.cross_sections has no field_visit_id column (patch 76): cross sections are not linked to visits.")
+    message("discrete.cross_sections has no field_visit_id column (patch 79): cross sections are not linked to visits.")
   }
   value_cols <- c(
     "location_id", "datetime", "wetted_width_m", "net_area_m2",

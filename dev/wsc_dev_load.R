@@ -3,7 +3,7 @@
 #   - field.field_visits, one per visit
 #   - discrete samples with water flow / water level results, linked to the visit
 #   - discrete.cross_sections, one per discharge measurement (inserted, or updated if
-#     WSC's values changed), linked to the visit via field_visit_id (patch 76)
+#     WSC's values changed), linked to the visit via field_visit_id (patch 79)
 #   - continuous.rating_curves with their points
 #
 # Credentials come from ~/.Renviron:
@@ -15,14 +15,14 @@
 # and adapter-registration steps commit on their own (APPLY_PATCH, REGISTER_ADAPTER).
 
 # ---- Settings -------------------------------------------------------------------
-DB_NAME <- "aquacache"
+DB_NAME <- get0("DB_NAME", ifnotfound = "aquacache")
 # WSC stations to load. NULL = every WSC station number in AquaCache (a
 # location_code or alias shaped like 09AC001, or the station of a downloadWSC
 # timeseries adapter). Or give a vector, e.g. c("09AC001", "09AB001").
-STATIONS <- NULL
-APPLY_PATCH <- TRUE # add cross_sections.field_visit_id (patch 76) if at patch 75
-REGISTER_ADAPTER <- TRUE # register downloadWSCFieldVisits in public.source_adapter_capabilities (commits)
-COMMIT_DATA <- TRUE # FALSE = dry run; TRUE = keep it
+STATIONS <- get0("STATIONS", ifnotfound = NULL)
+APPLY_PATCH <- get0("APPLY_PATCH", ifnotfound = TRUE) # apply patch 79 (cross_sections.field_visit_id) if at patch 78
+REGISTER_ADAPTER <- get0("REGISTER_ADAPTER", ifnotfound = TRUE) # run inst/patches/DEV_patch_wsc_field_visits.R (commits)
+COMMIT_DATA <- get0("COMMIT_DATA", ifnotfound = TRUE) # FALSE = dry run; TRUE = keep it
 
 # AquaCache sample/result settings (WSC has no equivalent), by name or numeric id.
 # Leave NA to have the script list the options.
@@ -100,7 +100,7 @@ if (length(missing_stn)) {
   STATIONS <- intersect(STATIONS, locs$station)
 }
 
-# ---- 1. Patch 76: cross_sections.field_visit_id -------------------------------
+# ---- 1. Patch 79: cross_sections.field_visit_id -------------------------------
 has_visit_link <- function() {
   nrow(DBI::dbGetQuery(
     con,
@@ -121,40 +121,29 @@ if (!has_visit_link()) {
   if (!APPLY_PATCH) {
     stop("cross_sections.field_visit_id is missing and APPLY_PATCH is FALSE.")
   }
-  if (last_patch == "76") {
+  if (last_patch != "78") {
     stop(
-      "Patch 76 here is the withdrawn WSC-parameters draft. Run ",
-      "dev/revert_patch76_wsc.R with COMMIT <- TRUE, then run this script again."
-    )
-  }
-  if (last_patch != "75") {
-    stop(
-      "Patch 76 expects patch 75, but ", DB_NAME, " is at ", last_patch,
-      ". Check inst/patches before applying patch 76."
+      "cross_sections.field_visit_id comes from patch 79, which needs patch 78, but ",
+      DB_NAME, " is at ", last_patch, ". Apply the earlier patches first ",
+      "(AquaConnect(check = TRUE) offers them)."
     )
   }
   source(
-    file.path(AQUACACHE_DIR, "inst/patches/patch_76.R"),
+    file.path(AQUACACHE_DIR, "inst/patches/patch_79.R"),
     local = new.env()
   ) # uses `con`; commits itself
-  if (!has_visit_link()) stop("Patch 76 ran but cross_sections.field_visit_id is still missing.")
+  if (!has_visit_link()) stop("Patch 79 ran but cross_sections.field_visit_id is still missing.")
 }
 
 # ---- 1b. Register the discrete source adapter ------------------------------------
 # Lets samples carry WSC's measurement id (external_sample_id), so reruns match on it.
 # Registration only: no sample series is assigned, so no scheduled sync calls it.
+# Provider registration lives in a DEV patch, like DEV_patch_prognos.R.
 if (REGISTER_ADAPTER) {
-  DBI::dbExecute(
-    con,
-    "INSERT INTO public.source_adapter_capabilities (
-       source_fx, data_domain, adapter_kind, enabled, note
-     ) VALUES (
-       'downloadWSCFieldVisits', 'discrete', 'standard', TRUE,
-       'WSC wateroffice field visits (discharge and water level), loaded by wscWriteToAC().'
-     )
-     ON CONFLICT (source_fx, data_domain) DO UPDATE SET enabled = TRUE"
-  )
-  message("downloadWSCFieldVisits is registered as an enabled discrete adapter.")
+  source(
+    file.path(AQUACACHE_DIR, "inst/patches/DEV_patch_wsc_field_visits.R"),
+    local = TRUE
+  ) # uses `con`; commits itself
 }
 
 # ---- 2. Sample ids --------------------------------------------------------------

@@ -1,11 +1,19 @@
 #' Update ECCC PROGNOS station forecasts
 #'
 #' Downloads configured PROGNOS forecasts and upserts deterministic values into
-#' `continuous.forecasts`. Each configuration must belong to a dedicated
+#' `continuous.forecasts`, one row per series, issue (model run) and valid
+#' time, so earlier issues are kept until their `expiry_datetime` passes. Each configuration must belong to a dedicated
 #' forecast timeseries, separate from its corresponding observation timeseries.
 #' Configuration is read from existing active
 #' `continuous.timeseries_source_adapters` rows whose `source_fx` is
 #' `"downloadECCCPrognos"`; no PROGNOS-specific database objects are required.
+#'
+#' Each assignment may set `expected_unit` (e.g. `"K"`) in its
+#' `source_fx_args`; values arriving in another unit are not loaded and a
+#' warning names the series. An assignment that converts kelvin to Celsius
+#' (`value_offset = -273.15`) without `expected_unit` is checked against
+#' `"K"`. The database keeps each series' `start_datetime`, `end_datetime` and
+#' `last_new_data` in step with its stored forecasts.
 #'
 #' @param con An AquaCache database connection. When `NULL`, uses
 #'   [AquaConnect()] and closes the connection afterward.
@@ -60,7 +68,8 @@ updateECCCPrognos <- function(
        (source_fx_args ->> 'latitude')::numeric AS latitude,
        COALESCE((source_fx_args ->> 'max_distance_km')::numeric, 10) AS max_distance_km,
        COALESCE((source_fx_args ->> 'value_multiplier')::numeric, 1) AS value_multiplier,
-       COALESCE((source_fx_args ->> 'value_offset')::numeric, 0) AS value_offset
+       COALESCE((source_fx_args ->> 'value_offset')::numeric, 0) AS value_offset,
+       source_fx_args ->> 'expected_unit' AS expected_unit
      FROM continuous.timeseries_source_adapters
      WHERE active AND source_fx = 'downloadECCCPrognos'
        AND ($1::integer[] IS NULL OR timeseries_id = ANY($1::integer[]))
@@ -122,27 +131,26 @@ updateECCCPrognos <- function(
     writes <- DBI::dbGetQuery(
       con,
       "WITH incoming AS (
-         SELECT DISTINCT ON (timeseries_id, datetime) *
+         SELECT DISTINCT ON (timeseries_id, issue_datetime, datetime) *
          FROM jsonb_to_recordset($1::jsonb) AS inputs (
            mapping_id integer, timeseries_id integer, issue_datetime timestamptz,
            datetime timestamptz, value double precision
          )
-         ORDER BY timeseries_id, datetime, issue_datetime DESC NULLS LAST, mapping_id DESC
+         WHERE issue_datetime IS NOT NULL
+         ORDER BY timeseries_id, issue_datetime, datetime, mapping_id DESC
        ), written AS (
          INSERT INTO continuous.forecasts (timeseries_id, issue_datetime, datetime, value)
          SELECT timeseries_id, issue_datetime, datetime, value
-         FROM incoming ORDER BY timeseries_id, datetime
-         ON CONFLICT (timeseries_id, datetime) DO UPDATE
-         SET issue_datetime = EXCLUDED.issue_datetime,
-             value = EXCLUDED.value,
+         FROM incoming ORDER BY timeseries_id, issue_datetime, datetime
+         ON CONFLICT (timeseries_id, issue_datetime, datetime, member) DO UPDATE
+         SET value = EXCLUDED.value,
              modified = CURRENT_TIMESTAMP,
              modified_by = CURRENT_USER
-         WHERE continuous.forecasts.issue_datetime IS NULL
-            OR EXCLUDED.issue_datetime >= continuous.forecasts.issue_datetime
-         RETURNING timeseries_id, datetime
+         WHERE continuous.forecasts.value IS DISTINCT FROM EXCLUDED.value
+         RETURNING timeseries_id, issue_datetime, datetime
        )
        SELECT incoming.mapping_id, count(*)::int AS rows_written
-       FROM written JOIN incoming USING (timeseries_id, datetime)
+       FROM written JOIN incoming USING (timeseries_id, issue_datetime, datetime)
        GROUP BY incoming.mapping_id",
       params = list(as.character(jsonlite::toJSON(forecast_rows, digits = NA, na = "null")))
     )
@@ -177,8 +185,23 @@ eccc_prognos_forecast_rows <- function(forecasts, mappings) {
       drop = FALSE
     ]
     if (!nrow(selected)) return(data.frame())
+    expected <- eccc_prognos_expected_unit(mapping)
+    if (!is.na(expected) && "unit" %in% names(selected)) {
+      wrong <- is.na(selected$unit) | eccc_unit_key(selected$unit) != eccc_unit_key(expected)
+      if (any(wrong)) {
+        warning(
+          "PROGNOS series ", mapping$timeseries_id, " (", mapping$model, " ",
+          mapping$variable, "): ECCC sent values in '",
+          paste(unique(stats::na.omit(selected$unit[wrong])), collapse = "', '"),
+          "' but '", expected, "' is expected; none were loaded.",
+          call. = FALSE
+        )
+        return(data.frame())
+      }
+    }
     value <- suppressWarnings(as.numeric(selected$forecast_value))
-    keep <- !is.na(selected$forecast_datetime) & is.finite(value)
+    keep <- !is.na(selected$forecast_datetime) &
+      !is.na(selected$reference_datetime) & is.finite(value)
     selected <- selected[keep, , drop = FALSE]
     value <- value[keep]
     data.frame(
@@ -193,9 +216,36 @@ eccc_prognos_forecast_rows <- function(forecasts, mappings) {
   })
   out <- eccc_bind_rows(rows)
   if (nrow(out)) {
-    out <- out[order(out$timeseries_id, out$datetime), , drop = FALSE]
-    out <- out[!duplicated(out[c("timeseries_id", "datetime")], fromLast = TRUE), ]
+    out <- out[order(out$timeseries_id, out$issue_datetime, out$datetime), , drop = FALSE]
+    out <- out[
+      !duplicated(out[c("timeseries_id", "issue_datetime", "datetime")], fromLast = TRUE),
+    ]
     rownames(out) <- NULL
   }
   out
+}
+
+# Unit the assignment expects from ECCC: its expected_unit, or kelvin when it
+# applies the kelvin-to-Celsius offset. NA means no check.
+eccc_prognos_expected_unit <- function(mapping) {
+  expected <- mapping[["expected_unit"]]
+  if (length(expected) == 1L && !is.na(expected) && nzchar(trimws(expected))) {
+    return(trimws(expected))
+  }
+  multiplier <- as.numeric(mapping[["value_multiplier"]] %||% 1)
+  offset <- as.numeric(mapping[["value_offset"]] %||% 0)
+  if (isTRUE(all.equal(multiplier, 1)) && isTRUE(all.equal(offset, -273.15))) {
+    return("K")
+  }
+  NA_character_
+}
+
+# Comparable form of a unit label: 'K', 'kelvin' -> 'k'; 'deg C', '°C',
+# 'Celsius' -> 'c'; other labels lower-cased without spaces.
+eccc_unit_key <- function(unit) {
+  key <- tolower(gsub("[[:space:]]+", "", enc2utf8(as.character(unit))))
+  key <- gsub("\u00b0|^deg|^degree(s)?", "", key)
+  key[key %in% c("kelvin", "kelvins")] <- "k"
+  key[key %in% c("celsius", "degc")] <- "c"
+  key
 }

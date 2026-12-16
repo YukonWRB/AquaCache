@@ -128,6 +128,8 @@ downloadECCCStations <- function(
 #' @param longitude,latitude Optional coordinates for single-station matching.
 #' @param value_multiplier,value_offset Optional multiplier and offset for the
 #'   returned forecast values. The defaults preserve provider values.
+#' @param expected_unit Optional unit the provider values must arrive in (e.g.
+#'   `"K"`), checked before any conversion. A different unit is an error.
 #'
 #' @return A data frame with AquaCache `location_id`, model, model run time,
 #'   forecast time, variable, value, unit, lead time, and ECCC station fields.
@@ -151,7 +153,8 @@ downloadECCCPrognos <- function(
   longitude = NULL,
   latitude = NULL,
   value_multiplier = 1,
-  value_offset = 0
+  value_offset = 0,
+  expected_unit = NULL
 ) {
   single_station <- is.null(stations)
   if (single_station) {
@@ -263,6 +266,17 @@ downloadECCCPrognos <- function(
   result <- eccc_bind_rows(output)
   if (nrow(result) && !is.null(variable)) {
     result <- result[result$variable %in% variable, , drop = FALSE]
+  }
+  if (nrow(result) && !is.null(expected_unit) && "unit" %in% names(result)) {
+    wrong <- is.na(result$unit) |
+      eccc_unit_key(result$unit) != eccc_unit_key(expected_unit)
+    if (any(wrong)) {
+      stop(
+        "ECCC PROGNOS values arrived in '",
+        paste(unique(stats::na.omit(result$unit[wrong])), collapse = "', '"),
+        "', not the expected '", expected_unit, "'."
+      )
+    }
   }
   if (nrow(result) && (value_multiplier != 1 || value_offset != 0)) {
     result$forecast_value <- as.numeric(result$forecast_value) *

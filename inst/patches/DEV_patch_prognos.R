@@ -114,6 +114,12 @@ local({
       type = "numeric",
       default = 0,
       advanced = TRUE
+    ),
+    user(
+      "expected_unit",
+      "Expected provider unit",
+      "Unit ECCC must send values in, checked before conversion (e.g. K). Values in another unit are not loaded. Left empty, a -273.15 offset implies K.",
+      advanced = TRUE
     )
   )
 

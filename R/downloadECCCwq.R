@@ -233,12 +233,14 @@ downloadECCCwq <- function(
   )[1, 1]
   owner_contributor <- DBI::dbGetQuery(
     con,
-    "SELECT organization_id FROM public.organizations WHERE name = 'Environment and Climate Change Canada';"
+    "SELECT organization_id FROM public.organizations
+     WHERE lower(organization_code) = 'eccc' OR name = 'Environment and Climate Change Canada'
+     ORDER BY (lower(organization_code) = 'eccc') DESC LIMIT 1;"
   )[1, 1]
   if (is.na(owner_contributor)) {
     DBI::dbExecute(
       con,
-      "INSERT INTO public.organizations (name) VALUES ('Environment and Climate Change Canada');"
+      "INSERT INTO public.organizations (name, organization_code) VALUES ('Environment and Climate Change Canada', 'ECCC');"
     )
   }
   sample_type_id <- DBI::dbGetQuery(

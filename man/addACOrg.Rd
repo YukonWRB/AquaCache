@@ -11,7 +11,8 @@ addACOrg(
   phone = NA,
   email = NA,
   note = NA,
-  con = NULL
+  con = NULL,
+  organization_code = NA
 )
 }
 \arguments{
@@ -28,6 +29,8 @@ addACOrg(
 \item{note}{Any notes about the new owner/contributor or organization (optional).}
 
 \item{con}{A connection to the database, created with \code{\link[DBI:dbConnect]{DBI::dbConnect()}} or using the utility function \code{\link[=AquaConnect]{AquaConnect()}}. NULL will create a connection and close it afterwards, otherwise it's up to you to close it after.}
+
+\item{organization_code}{A short, stable code for the organization, usually its acronym, e.g. "ECCC" (optional). Must be unique regardless of case.}
 }
 \value{
 The organization_id of the new user group, plus a new entry to the database.
