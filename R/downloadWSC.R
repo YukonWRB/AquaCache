@@ -209,12 +209,14 @@ downloadWSC <- function(
     # Get organization_id for 'Water Survey of Canada'
     organization_id <- DBI::dbGetQuery(
       con,
-      "SELECT organization_id FROM public.organizations WHERE name = 'Water Survey of Canada'"
+      "SELECT organization_id FROM public.organizations
+     WHERE lower(organization_code) = 'wsc' OR name = 'Water Survey of Canada'
+     ORDER BY (lower(organization_code) = 'wsc') DESC LIMIT 1"
     )[1, 1]
     if (is.na(organization_id)) {
       organization_id <- DBI::dbGetQuery(
         con,
-        "INSERT INTO public.organizations (name, name_fr) VALUES ($1, $2) RETURNING organization_id;",
+        "INSERT INTO public.organizations (name, name_fr, organization_code) VALUES ($1, $2, 'WSC') RETURNING organization_id;",
         params = list(
           'Water Survey of Canada',
           'Relev\u00E9 hydrom\u00E9trique du Canada'

@@ -490,9 +490,9 @@ create_test_db <- function(
     test_con,
     sprintf(
       "INSERT INTO public.organizations (
-         organization_id, name, name_fr, note, created_by, created
+         organization_id, name, organization_code, name_fr, note, created_by, created
        ) VALUES (
-         %d, 'Placeholder organization',
+         %d, 'Placeholder organization', 'PLACEHOLDER',
          'Organisation generique',
          'Generic placeholder organization for portable AquaCache seed databases.',
          'AquaCache seed', '2020-01-01 00:00+00'
@@ -500,6 +500,15 @@ create_test_db <- function(
       fake_organization_id
     )
   )
+
+  # Reference table, loaded here because its providers must exist first. Real
+  # organizations are not copied, so every provider becomes the placeholder.
+  models <- DBI::dbGetQuery(con, "SELECT * FROM public.models ORDER BY model_id")
+  models$provider_organization_id[
+    !is.na(models$provider_organization_id)
+  ] <- fake_organization_id
+  append_if_rows("public.models", models)
+
   owner_org <- fake_organization_id
   contributor_org <- fake_organization_id
 

@@ -167,13 +167,15 @@ downloadECCCwx <- function(
       # Get organization_id for 'Environment and Climate Change Canada'
       organization_id <- DBI::dbGetQuery(
         con,
-        "SELECT organization_id FROM public.organizations WHERE name = 'Environment and Climate Change Canada'"
+        "SELECT organization_id FROM public.organizations
+     WHERE lower(organization_code) = 'eccc' OR name = 'Environment and Climate Change Canada'
+     ORDER BY (lower(organization_code) = 'eccc') DESC LIMIT 1"
       )[1, 1]
       if (is.na(organization_id)) {
         # Create a new organization entry for ECCC if it doesn't already exist, and get the new organization_id
         organization_id <- DBI::dbGetQuery(
           con,
-          "INSERT INTO public.organizations (name, name_fr) VALUES ($1, $2) RETURNING organization_id;",
+          "INSERT INTO public.organizations (name, name_fr, organization_code) VALUES ($1, $2, 'ECCC') RETURNING organization_id;",
           params = list(
             'Environment and Climate Change Canada',
             'Environnement et Changement Climatique Canada'

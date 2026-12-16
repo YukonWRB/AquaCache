@@ -83,3 +83,30 @@ test_that("PROGNOS batches selected assignments and reports actual writes", {
   expect_identical(dry$rows_written, c(0L, 0L))
   expect_identical(writes, 1L)
 })
+
+test_that("PROGNOS values in an unexpected unit are not loaded", {
+  forecasts <- data.frame(
+    location_id = "1", model = "HRDPS", variable = "AirTemp",
+    forecast_value = 2.5, unit = "deg C",
+    reference_datetime = as.POSIXct("2026-11-10 12:00:00", tz = "UTC"),
+    forecast_datetime = as.POSIXct("2026-11-10 13:00:00", tz = "UTC")
+  )
+  converting <- data.frame(
+    mapping_id = 1L, timeseries_id = 489L, model = "HRDPS", variable = "AirTemp",
+    value_multiplier = 1, value_offset = -273.15, expected_unit = NA_character_
+  )
+  expect_warning(
+    result <- AquaCache:::eccc_prognos_forecast_rows(forecasts, converting),
+    "'K' is expected"
+  )
+  expect_identical(nrow(result), 0L)
+
+  explicit <- transform(converting, value_offset = 0, expected_unit = "Celsius")
+  result <- AquaCache:::eccc_prognos_forecast_rows(forecasts, explicit)
+  expect_equal(result$value, 2.5)
+
+  forecasts$unit <- "K"
+  forecasts$forecast_value <- 275.65
+  result <- AquaCache:::eccc_prognos_forecast_rows(forecasts, converting)
+  expect_equal(result$value, 2.5, tolerance = 1e-10)
+})
