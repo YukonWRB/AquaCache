@@ -1,14 +1,29 @@
-# Development-only SQL configuration for the ECCC PROGNOS workflow.
+# Register the ECCC PROGNOS and WSC field visit adapters, and create the 39
+# PROGNOS forecast series (13 Yukon stations x HRDPS, RDPS, GDPS) with their
+# adapters and continuous.forecast_timeseries rows. Needs patch 79.
 #
-# This script creates no schemas, tables, columns, or indexes (patch 79 adds the
-# forecast timeseries type, public.models and continuous.forecast_timeseries). It first runs
-# inst/patches/DEV_patch_prognos.R, which registers the downloader and its
-# argument metadata in the source-adapter catalogue, then assigns every
-# available Yukon PROGNOS site to its existing hourly ECCC air-temperature
-# series. Station availability was verified against the live ECCC catalogue.
+#   Rscript dev/setup_prognos_wsc.R                        # check dev
+#   Rscript dev/setup_prognos_wsc.R --apply                # set up dev
+#   Rscript dev/setup_prognos_wsc.R --target=prod          # check production
+#   Rscript dev/setup_prognos_wsc.R --target=prod --apply  # set up production
+#
+# Without --apply it only runs read-only queries: it compares the 13 hard-coded
+# observation series with the database and lists what does not match.
+# With --apply the two registrations commit first, each on its own
+# (inst/patches/DEV_patch_prognos.R and DEV_patch_wsc_field_visits.R). The
+# series are then created in one transaction, so a failure there leaves no
+# partial set. Safe to rerun.
+#
+# These are site data and provider setup, so they are kept out of patch 79. The
+# script loads no forecasts (dev/run_forecast_update.R) and no WSC visits
+# (dev/wsc_dev_load.R).
+#
+# Credentials from ~/.Renviron: aquacacheHostDev and aquacachePortDev, or
+# aquacacheHostProd and aquacachePort; aquacachePostgresUser, aquacachePostgresPass.
 
-apply_changes <- TRUE
+AQUACACHE_DIR <- "C:/Users/esniede/Documents/github/AquaCache"
 
+# Station availability was verified against the live ECCC catalogue.
 prognos_yukon_stations <- function() {
   data.frame(
     observation_timeseries_id = c(529, 1727, 545, 497, 505, 1838, 553, 561, 1655, 1666, 537, 513, 489),
@@ -205,53 +220,155 @@ prognos_workflow_sql <- function() {
   )
 }
 
-connect_prognos_dev_admin <- function() {
-  renviron <- file.path(path.expand("~"), ".Renviron")
-  if (file.exists(renviron)) readRenviron(renviron)
-  migration_user <- Sys.getenv("aquacachePostgresUser")
-  migration_password <- Sys.getenv("aquacachePostgresPass")
-  if (!nzchar(migration_user) || !nzchar(migration_password)) {
-    migration_user <- Sys.getenv("aquacacheAdminUser")
-    migration_password <- Sys.getenv("aquacacheAdminPass")
+# Compare the hard-coded observation series with what the database holds.
+# `found` has one row per series found; returns `stations` plus `problem`.
+check_prognos_stations <- function(stations, found, max_distance_km) {
+  found <- found[match(stations$observation_timeseries_id, found$timeseries_id), ]
+  rad <- pi / 180
+  a <- sin((found$latitude - stations$latitude) * rad / 2)^2 +
+    cos(stations$latitude * rad) * cos(found$latitude * rad) *
+      sin((found$longitude - stations$longitude) * rad / 2)^2
+  stations$location_name <- found$name
+  stations$param_name <- found$param_name
+  stations$distance_km <- round(2 * 6371 * asin(sqrt(a)), 1)
+  stations$problem <- ifelse(
+    is.na(found$timeseries_id), "series not found",
+    ifelse(
+      is.na(found$param_name) | tolower(found$param_name) != "temperature, air",
+      "not air temperature",
+      ifelse(
+        is.na(found$timeseries_type) | found$timeseries_type != "basic",
+        "not an observation series",
+        ifelse(
+          is.na(stations$distance_km) | stations$distance_km > max_distance_km,
+          "too far from the PROGNOS station", ""
+        )
+      )
+    )
+  )
+  stations
+}
+
+setup_prognos_wsc <- function(
+  target = c("dev", "prod"),
+  apply = FALSE,
+  db_name = "aquacache",
+  max_distance_km = 10
+) {
+  target <- match.arg(target)
+  if (file.exists("~/.Renviron")) readRenviron("~/.Renviron")
+  host <- if (target == "prod") "aquacacheHostProd" else "aquacacheHostDev"
+  port <- if (target == "prod") "aquacachePort" else "aquacachePortDev"
+  needed <- c(host, port, "aquacachePostgresUser", "aquacachePostgresPass")
+  unset <- needed[!nzchar(Sys.getenv(needed))]
+  if (length(unset)) stop("Not set in ~/.Renviron: ", paste(unset, collapse = ", "))
+  if (
+    target == "dev" &&
+      identical(
+        tolower(trimws(Sys.getenv("aquacacheHostDev"))),
+        tolower(trimws(Sys.getenv("aquacacheHostProd")))
+      )
+  ) {
+    stop("aquacacheHostDev is the production host; not connecting.")
   }
-  DBI::dbConnect(
+
+  pkgload::load_all(AQUACACHE_DIR, quiet = TRUE)
+  stations <- prognos_yukon_stations()
+  con <- DBI::dbConnect(
     RPostgres::Postgres(),
-    dbname = Sys.getenv("aquacacheName"),
-    host = Sys.getenv("aquacacheHostDev"),
-    port = Sys.getenv("aquacachePortDev"),
-    user = migration_user,
-    password = migration_password
+    dbname = db_name,
+    host = Sys.getenv(host),
+    port = Sys.getenv(port),
+    user = trimws(Sys.getenv("aquacachePostgresUser")),
+    password = Sys.getenv("aquacachePostgresPass")
   )
-}
+  on.exit(DBI::dbDisconnect(con))
+  message(if (target == "prod") "PRODUCTION: " else "Dev: ", db_name)
 
-apply_prognos_workflow_dev <- function(apply = TRUE) {
-  con <- connect_prognos_dev_admin()
-  on.exit(DBI::dbDisconnect(con), add = TRUE)
-  # Registers downloadECCCPrognos (with its forecast updater); commits itself.
-  pkgload::load_all("C:/Users/esniede/Documents/github/AquaCache", quiet = TRUE)
-  source(
-    "C:/Users/esniede/Documents/github/AquaCache/inst/patches/DEV_patch_prognos.R",
-    local = TRUE
-  )
-  DBI::dbBegin(con)
-  on.exit(try(DBI::dbRollback(con), silent = TRUE), add = TRUE)
-  for (statement in prognos_workflow_sql()) DBI::dbExecute(con, statement)
-  configured <- DBI::dbGetQuery(
+  # ---- Checks, read-only ----
+  DBI::dbExecute(con, "SET default_transaction_read_only = on")
+  patch <- DBI::dbGetQuery(
     con,
-    "SELECT timeseries_id, source_fx, source_fx_args, active
-     FROM continuous.timeseries_source_adapters
-     WHERE source_fx = 'downloadECCCPrognos'
-     ORDER BY timeseries_id"
+    "SELECT version FROM information.version_info WHERE item = 'Last patch number'"
+  )$version
+  patch <- suppressWarnings(as.integer(patch))
+  found <- DBI::dbGetQuery(
+    con,
+    sprintf(
+      "SELECT t.timeseries_id, t.timeseries_type, p.param_name, l.name,
+              l.latitude::float8 AS latitude, l.longitude::float8 AS longitude
+       FROM continuous.timeseries t
+       JOIN public.locations l USING (location_id)
+       JOIN public.parameters p USING (parameter_id)
+       WHERE t.timeseries_id IN (%s)",
+      paste(stations$observation_timeseries_id, collapse = ", ")
+    )
   )
-  print(configured, row.names = FALSE)
-  if (apply) {
-    DBI::dbCommit(con)
-    message("Configured PROGNOS in existing development-database tables.")
-  } else {
-    DBI::dbRollback(con)
-    message("Validated PROGNOS SQL and rolled it back.")
+  checked <- check_prognos_stations(stations, found, max_distance_km)
+  print(
+    checked[c(
+      "station_name", "observation_timeseries_id", "location_name",
+      "param_name", "distance_km", "problem"
+    )],
+    row.names = FALSE
+  )
+  existing <- DBI::dbGetQuery(
+    con,
+    "SELECT count(*)::int AS n FROM continuous.timeseries
+     WHERE note LIKE 'ECCC PROGNOS % AirTemp forecast series;%'"
+  )$n
+  message("PROGNOS series already present: ", existing, " of ", 3L * nrow(stations))
+
+  blockers <- c(
+    if (length(patch) != 1L || is.na(patch) || patch < 79L) {
+      paste0("The database is at patch ", patch, "; apply patch 79 first.")
+    },
+    if (any(nzchar(checked$problem))) {
+      "Some observation series do not match their station. Correct the ids first."
+    }
+  )
+  if (length(blockers)) {
+    if (apply) stop(paste(blockers, collapse = "\n"))
+    message("Not ready:\n- ", paste(blockers, collapse = "\n- "))
+    return(invisible(FALSE))
   }
-  invisible(configured)
+  if (!apply) {
+    message("Checks passed. Nothing was changed. Add --apply to make the changes.")
+    return(invisible(TRUE))
+  }
+
+  # ---- Changes ----
+  DBI::dbExecute(con, "SET default_transaction_read_only = off")
+  for (file in c("DEV_patch_prognos.R", "DEV_patch_wsc_field_visits.R")) {
+    source(file.path(AQUACACHE_DIR, "inst/patches", file), local = TRUE)
+  }
+  DBI::dbWithTransaction(con, {
+    DBI::dbExecute(con, "SET LOCAL lock_timeout = '5s'")
+    for (statement in prognos_workflow_sql()) DBI::dbExecute(con, statement)
+    made <- DBI::dbGetQuery(
+      con,
+      "SELECT count(*)::int AS n
+       FROM continuous.timeseries_source_adapters a
+       JOIN continuous.timeseries t USING (timeseries_id)
+       JOIN continuous.forecast_timeseries f USING (timeseries_id)
+       WHERE a.source_fx = 'downloadECCCPrognos' AND a.active
+         AND t.timeseries_type = 'forecast'
+         AND t.note LIKE 'ECCC PROGNOS % AirTemp forecast series;%'"
+    )$n
+    if (made != 3L * nrow(stations)) {
+      stop("Expected ", 3L * nrow(stations), " PROGNOS series, found ", made, ". Rolled back.")
+    }
+  })
+  message("Committed: both adapters registered and ", 3L * nrow(stations), " PROGNOS series set up.")
+  invisible(TRUE)
 }
 
-if (sys.nframe() == 0L) apply_prognos_workflow_dev(apply_changes)
+if (sys.nframe() == 0L) {
+  args <- commandArgs(trailingOnly = TRUE)
+  unknown <- args[!args %in% c("--apply", "--target=dev", "--target=prod")]
+  if (length(unknown)) stop("Unknown argument: ", paste(unknown, collapse = ", "))
+  setup_prognos_wsc(
+    target = if ("--target=prod" %in% args) "prod" else "dev",
+    apply = "--apply" %in% args
+  )
+}

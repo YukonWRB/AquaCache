@@ -1,5 +1,6 @@
-# Manual development patch for PostgreSQL databases at Patch 76 or later.
-# Source with a postgres connection named con to the intended development database.
+# Unnumbered provider setup for PostgreSQL databases at Patch 76 or later.
+# Run by dev/setup_prognos_wsc.R on dev and production, or source it with a postgres
+# connection named con.
 # This registers the adapter and its arguments without creating series assignments.
 local({
   is_postgres <- DBI::dbGetQuery(
