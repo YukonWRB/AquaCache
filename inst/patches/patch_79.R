@@ -55,7 +55,7 @@
 #  - forecasts are no longer audit-logged (reloadable, high-volume output)
 # The PROGNOS adapter itself is registered by inst/patches/DEV_patch_prognos.R.
 # Yukon forecast series and their adapter assignments are site data, set up by
-# dev/setup_prognos_workflow_dev.R, not by a patch.
+# dev/setup_prognos_wsc.R, not by a patch.
 #
 # Every step checks the catalogue first, so the patch also applies cleanly to a
 # development database that already received some of the draft changes.

@@ -11,8 +11,8 @@
 #   aquacachePostgresUser, aquacachePostgresPass  postgres role
 #   WS_USRNM, WS_PWD                              WSC wateroffice login
 #
-# The data write is a dry run (rolled back) until COMMIT_DATA is TRUE. The patch
-# and adapter-registration steps commit on their own (APPLY_PATCH, REGISTER_ADAPTER).
+# Needs patch 79 and the WSC adapter, set up by dev/setup_prognos_wsc.R --apply.
+# With COMMIT_DATA <- FALSE the data write is a dry run (rolled back).
 
 # ---- Settings -------------------------------------------------------------------
 DB_NAME <- get0("DB_NAME", ifnotfound = "aquacache")
@@ -20,8 +20,6 @@ DB_NAME <- get0("DB_NAME", ifnotfound = "aquacache")
 # location_code or alias shaped like 09AC001, or the station of a downloadWSC
 # timeseries adapter). Or give a vector, e.g. c("09AC001", "09AB001").
 STATIONS <- get0("STATIONS", ifnotfound = NULL)
-APPLY_PATCH <- get0("APPLY_PATCH", ifnotfound = TRUE) # apply patch 79 (cross_sections.field_visit_id) if at patch 78
-REGISTER_ADAPTER <- get0("REGISTER_ADAPTER", ifnotfound = TRUE) # run inst/patches/DEV_patch_wsc_field_visits.R (commits)
 COMMIT_DATA <- get0("COMMIT_DATA", ifnotfound = TRUE) # FALSE = dry run; TRUE = keep it
 
 # AquaCache sample/result settings (WSC has no equivalent), by name or numeric id.
@@ -100,50 +98,27 @@ if (length(missing_stn)) {
   STATIONS <- intersect(STATIONS, locs$station)
 }
 
-# ---- 1. Patch 79: cross_sections.field_visit_id -------------------------------
-has_visit_link <- function() {
-  nrow(DBI::dbGetQuery(
-    con,
-    "SELECT 1 FROM information_schema.columns
-     WHERE table_schema = 'discrete' AND table_name = 'cross_sections'
-       AND column_name = 'field_visit_id'"
-  )) > 0
-}
-last_patch <- DBI::dbGetQuery(
+# ---- 1. Requirements ------------------------------------------------------------
+# The adapter lets samples carry WSC's measurement id (external_sample_id), so
+# reruns match on it.
+ready <- DBI::dbGetQuery(
   con,
-  "SELECT version FROM information.version_info WHERE item = 'Last patch number'"
-)$version
-message(
-  DB_NAME, " is at patch ", last_patch, "; cross_sections.field_visit_id ",
-  if (has_visit_link()) "exists." else "is missing."
+  "SELECT EXISTS (
+            SELECT 1 FROM information_schema.columns
+            WHERE table_schema = 'discrete' AND table_name = 'cross_sections'
+              AND column_name = 'field_visit_id'
+          ) AS patch_79,
+          EXISTS (
+            SELECT 1 FROM public.source_adapter_capabilities
+            WHERE source_fx = 'downloadWSCFieldVisits' AND data_domain = 'discrete'
+          ) AS adapter"
 )
-if (!has_visit_link()) {
-  if (!APPLY_PATCH) {
-    stop("cross_sections.field_visit_id is missing and APPLY_PATCH is FALSE.")
-  }
-  if (last_patch != "78") {
-    stop(
-      "cross_sections.field_visit_id comes from patch 79, which needs patch 78, but ",
-      DB_NAME, " is at ", last_patch, ". Apply the earlier patches first ",
-      "(AquaConnect(check = TRUE) offers them)."
-    )
-  }
-  source(
-    file.path(AQUACACHE_DIR, "inst/patches/patch_79.R"),
-    local = new.env()
-  ) # uses `con`; commits itself
-  if (!has_visit_link()) stop("Patch 79 ran but cross_sections.field_visit_id is still missing.")
-}
-
-# ---- 1b. Register the discrete source adapter ------------------------------------
-# Lets samples carry WSC's measurement id (external_sample_id), so reruns match on it.
-# Registration only: no sample series is assigned, so no scheduled sync calls it.
-# Provider registration lives in a DEV patch, like DEV_patch_prognos.R.
-if (REGISTER_ADAPTER) {
-  source(
-    file.path(AQUACACHE_DIR, "inst/patches/DEV_patch_wsc_field_visits.R"),
-    local = TRUE
-  ) # uses `con`; commits itself
+if (!ready$patch_79) stop(DB_NAME, " does not have patch 79. Apply it first.")
+if (!ready$adapter) {
+  stop(
+    "The WSC adapter is not registered on ", DB_NAME,
+    ". Run dev/setup_prognos_wsc.R --apply first."
+  )
 }
 
 # ---- 2. Sample ids --------------------------------------------------------------
@@ -277,13 +252,7 @@ if (length(failed)) {
   message(length(failed), " station(s) failed: ", paste(failed, collapse = ", "))
 }
 
-linked <- nrow(DBI::dbGetQuery(
-  con,
-  "SELECT 1 FROM information_schema.columns
-   WHERE table_schema = 'discrete' AND table_name = 'cross_sections' AND column_name = 'field_visit_id'"
-)) >
-  0
-if (COMMIT_DATA && linked) {
+if (COMMIT_DATA) {
   print(DBI::dbGetQuery(
     con,
     "SELECT l.location_code,
