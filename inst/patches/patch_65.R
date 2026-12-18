@@ -1240,7 +1240,14 @@ tryCatch(
       # incompatible definitions, and migration conflicts must roll back.
       do.call(
         AquaCache:::revise_parameter_catalogue_entry,
-        c(list(con = con), revision)
+        # Patch 72 renames the parameter unit columns.
+        c(
+          list(
+            con = con,
+            unit_columns = c("units_liquid", "units_solid", "units_gas", "units_na")
+          ),
+          revision
+        )
       )
     }
     # Keep known parameter/descriptor pairings as ordered UI suggestions.

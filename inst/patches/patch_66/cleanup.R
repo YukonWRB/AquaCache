@@ -1089,7 +1089,8 @@ patch66_parameter_cleanup <- function(
       con,
       source_name = source$param_name[[1]],
       target_name = plan$target[[i]],
-      delete_source = merge
+      delete_source = merge,
+      unit_columns = unit_fields
     )
     if (
       length(chemistry$result_speciation_id) &&
