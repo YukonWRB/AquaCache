@@ -91,7 +91,7 @@ if (interactive()) {
   }
   selected_numbers <- unique(selected_numbers)
 } else {
-  selected_numbers <- 0
+  selected_numbers <- 0L
 }
 
 active <- dbTransBegin(con)
@@ -727,12 +727,18 @@ tryCatch(
         "qc_snowmelt_tips"
       )
       selected_rule_fx <- qc_rule_options[selected_numbers]
-      automatic_assignments <- populateTimeseriesQCRules(
-        con,
-        dry_run = FALSE,
-        rule_fx = selected_rule_fx,
-        backfill = TRUE
-      )
+      # Patch 72 renames the range columns. Keep the flag on a local
+      # copy of the R handle, using the same PostgreSQL transaction.
+      automatic_assignments <- local({
+        qc_con <- con
+        attr(qc_con, "AquaCache.patch68") <- TRUE
+        populateTimeseriesQCRules(
+          qc_con,
+          dry_run = FALSE,
+          rule_fx = selected_rule_fx,
+          backfill = TRUE
+        )
+      })
       if (!nrow(automatic_assignments)) {
         message("No eligible timeseries matched the selected rules.")
       } else {
