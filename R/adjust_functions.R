@@ -449,16 +449,29 @@ build_attribute_segments <- function(data, value_col, id_col, timeseries_id) {
   segments
 }
 
+# Only Patch 68's optional QC backfill runs these queries before Patch 72.
+# Translate identifiers in fixed SQL templates, never in bound values.
+annotation_range_sql <- function(con, sql) {
+  if (!isTRUE(attr(con, "AquaCache.patch68", exact = TRUE))) {
+    return(sql)
+  }
+  sql <- gsub("\\bstart_datetime\\b", "start_dt", sql)
+  gsub("\\bend_datetime\\b", "end_dt", sql)
+}
+
 # Read all qualifier codes in the window, since a placeholder can conflict
 # with any code, including codes the current writer does not manage.
 read_qualifier_ranges <- function(con, timeseries_id, from, to) {
   DBI::dbGetQuery(
     con,
-    "SELECT qualifier_id, timeseries_id, qualifier_type_id, no_source_update,
-            start_datetime AS start_dt, end_datetime AS end_dt
-       FROM continuous.qualifiers
-      WHERE timeseries_id = $1 AND start_datetime <= $3 AND end_datetime >= $2
-      ORDER BY start_datetime, qualifier_id",
+    annotation_range_sql(
+      con,
+      "SELECT qualifier_id, timeseries_id, qualifier_type_id, no_source_update,
+              start_datetime AS start_dt, end_datetime AS end_dt
+         FROM continuous.qualifiers
+        WHERE timeseries_id = $1 AND start_datetime <= $3 AND end_datetime >= $2
+        ORDER BY start_datetime, qualifier_id"
+    ),
     params = list(
       timeseries_id,
       annotation_db_timestamp(from),
@@ -791,17 +804,20 @@ adjust_exclusive_annotation <- function(
     )
     existing <- DBI::dbGetQuery(
       con,
-      sprintf(
-        "WITH matched AS (
-         SELECT %s FROM %s WHERE timeseries_id = $1 AND start_datetime <= $3 AND end_datetime >= $2
-       ), latest AS (
-         SELECT %s FROM %s WHERE timeseries_id = $1 AND NOT EXISTS (SELECT FROM matched)
-         ORDER BY end_datetime DESC LIMIT 1
-       ) SELECT * FROM matched UNION ALL SELECT * FROM latest ORDER BY start_dt",
-        columns,
-        relation,
-        columns,
-        relation
+      annotation_range_sql(
+        con,
+        sprintf(
+          "WITH matched AS (
+           SELECT %s FROM %s WHERE timeseries_id = $1 AND start_datetime <= $3 AND end_datetime >= $2
+         ), latest AS (
+           SELECT %s FROM %s WHERE timeseries_id = $1 AND NOT EXISTS (SELECT FROM matched)
+           ORDER BY end_datetime DESC LIMIT 1
+         ) SELECT * FROM matched UNION ALL SELECT * FROM latest ORDER BY start_dt",
+          columns,
+          relation,
+          columns,
+          relation
+        )
       ),
       params = window
     )
@@ -1016,7 +1032,11 @@ reconcile_segment_changes <- function(
           proposed_row[[id_col]][1]
         )
       }
-      DBI::dbExecute(con, update_sql, params = update_params)
+      DBI::dbExecute(
+        con,
+        annotation_range_sql(con, update_sql),
+        params = update_params
+      )
     } else {
       if (is.null(protection_col)) {
         insert_sql <- sprintf(
@@ -1045,7 +1065,11 @@ reconcile_segment_changes <- function(
           proposed_row[[protection_col]][1]
         )
       }
-      DBI::dbExecute(con, insert_sql, params = insert_params)
+      DBI::dbExecute(
+        con,
+        annotation_range_sql(con, insert_sql),
+        params = insert_params
+      )
     }
   }
 

@@ -835,13 +835,16 @@ gradeContinuous <- function(
   # approvals are treated as unspecified, matching import defaults.
   approval_rows <- DBI::dbGetQuery(
     con,
-    "SELECT a.start_datetime AS start_dt, a.end_datetime AS end_dt, a.no_source_update,
-            t.approval_type_code
-       FROM continuous.approvals a
-       JOIN public.approval_types t USING (approval_type_id)
-      WHERE a.timeseries_id = $1
-        AND a.start_datetime <= $3 AND a.end_datetime >= $2
-      ORDER BY a.start_datetime",
+    annotation_range_sql(
+      con,
+      "SELECT a.start_datetime AS start_dt, a.end_datetime AS end_dt, a.no_source_update,
+              t.approval_type_code
+         FROM continuous.approvals a
+         JOIN public.approval_types t USING (approval_type_id)
+        WHERE a.timeseries_id = $1
+          AND a.start_datetime <= $3 AND a.end_datetime >= $2
+        ORDER BY a.start_datetime"
+    ),
     params = list(
       tsid,
       annotation_db_timestamp(min(w$datetime)),
