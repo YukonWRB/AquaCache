@@ -37,7 +37,7 @@ patch66_reapply_parameter_cleanup <- function(
   if (
     nrow(identity) != 1L ||
       identity$database[[1]] != "aquacache" ||
-      identity$host[[1]] != "REDACTED" ||
+      !nzchar(Sys.getenv("aquacacheHostProd")) || identity$host[[1]] != Sys.getenv("aquacacheHostProd") ||
       !identity$user_name[[1]] %in% c("postgres", "admin") ||
       identity$patch[[1]] != "66"
   ) {

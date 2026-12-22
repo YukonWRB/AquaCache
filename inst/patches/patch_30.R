@@ -250,7 +250,7 @@ tryCatch(
         sql <- DBI::dbConnect(
           odbc::odbc(),
           Driver = "SQL Server",
-          Server = "REDACTED",
+          Server = { stopifnot(nzchar(Sys.getenv("YWWR_SQL_SERVER"))); Sys.getenv("YWWR_SQL_SERVER") },
           Database = "YWWR",
           Trusted_Connection = "True"
         )

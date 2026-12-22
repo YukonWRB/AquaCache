@@ -5,7 +5,7 @@ test_that("QC assignment APIs validate and persist versioned settings transactio
   con <- DBI::dbConnect(
     RPostgres::Postgres(),
     dbname = "testdb",
-    host = "REDACTED",
+    host = Sys.getenv("aquacacheTestHost", "127.0.0.1"),
     port = Sys.getenv("aquacachePort", "5432"),
     user = Sys.getenv("aquacacheAdminUser"),
     password = Sys.getenv("aquacacheAdminPass")
@@ -16,7 +16,7 @@ test_that("QC assignment APIs validate and persist versioned settings transactio
     "SELECT current_database() AS db, inet_server_addr()::text AS host"
   )
   expect_identical(identity$db, "testdb")
-  expect_identical(identity$host, "REDACTED/32")
+  expect_identical(identity$host, paste0(Sys.getenv("aquacacheTestHost", "127.0.0.1"), "/32"))
   if (DBI::dbGetQuery(
     con,
     "SELECT to_regclass('public.qc_rule_capabilities') IS NOT NULL AS exists"
