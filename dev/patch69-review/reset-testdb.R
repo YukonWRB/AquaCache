@@ -1,8 +1,10 @@
 # Reproduce the migration from the checked-in Patch 68 fixture. Only testdb is
 # replaced; existing cluster role passwords are preserved.
-readRenviron("C:/Users/gtdelapl/Documents/.Renviron")
+readRenviron(path.expand("~/.Renviron"))
+test_server <- Sys.getenv("aquacacheTestHost")
+stopifnot(nzchar(test_server), nzchar(Sys.getenv("aquacacheHostProd")), test_server != Sys.getenv("aquacacheHostProd"))
 Sys.setenv(PGPASSWORD = Sys.getenv("aquacacheAdminPass"))
-args <- c("-h", "REDACTED", "-p", Sys.getenv("aquacachePort", "5432"),
+args <- c("-h", test_server, "-p", Sys.getenv("aquacachePort", "5432"),
           "-U", Sys.getenv("aquacacheAdminUser"))
 backup_dir <- normalizePath("dev/patch69-review", winslash = "/")
 input <- gzfile("tests/testthat/fixtures/test_db.sql.gz")
@@ -11,7 +13,7 @@ close(input)
 stopifnot(!any(grepl("ALTER ROLE|CREATE DATABASE|\\\\connect", sql)))
 path <- file.path(backup_dir, "patch68-fixture.sql")
 writeLines(sql, path, useBytes = TRUE)
-con <- DBI::dbConnect(RPostgres::Postgres(), dbname = "postgres", host = "REDACTED",
+con <- DBI::dbConnect(RPostgres::Postgres(), dbname = "postgres", host = test_server,
   port = Sys.getenv("aquacachePort", "5432"), user = Sys.getenv("aquacacheAdminUser"),
   password = Sys.getenv("aquacacheAdminPass"))
 exists <- DBI::dbGetQuery(con,

@@ -10,7 +10,7 @@ test_that("parameter merges preserve analytical identity and roll back failures"
   con <- DBI::dbConnect(
     RPostgres::Postgres(),
     dbname = database,
-    host = if (ci) "127.0.0.1" else "REDACTED",
+    host = if (ci) "127.0.0.1" else Sys.getenv("aquacacheTestHost", "127.0.0.1"),
     port = Sys.getenv("aquacachePort", "5432"),
     user = Sys.getenv("aquacacheAdminUser"),
     password = Sys.getenv("aquacacheAdminPass")
@@ -24,7 +24,7 @@ test_that("parameter merges preserve analytical identity and roll back failures"
   expect_identical(identity$db, database)
   expect_identical(
     identity$host,
-    if (ci) "127.0.0.1/32" else "REDACTED/32"
+    if (ci) "127.0.0.1/32" else paste0(Sys.getenv("aquacacheTestHost", "127.0.0.1"), "/32")
   )
   skip_if(as.integer(identity$patch) < 73L, "Patch 73 or later required")
   DBI::dbExecute(con, "BEGIN")

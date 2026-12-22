@@ -1,6 +1,8 @@
-readRenviron("C:/Users/gtdelapl/Documents/.Renviron")
+readRenviron(path.expand("~/.Renviron"))
+test_server <- Sys.getenv("aquacacheTestHost")
+stopifnot(nzchar(test_server), nzchar(Sys.getenv("aquacacheHostProd")), test_server != Sys.getenv("aquacacheHostProd"))
 pkgload::load_all(".", quiet = TRUE)
-con <- AquaConnect(name = "testdb", host = "REDACTED", check = FALSE, silent = TRUE)
+con <- AquaConnect(name = "testdb", host = test_server, check = FALSE, silent = TRUE)
 stopifnot(DBI::dbGetQuery(con, "SELECT current_database() AS db")$db == "testdb")
 stopifnot(DBI::dbGetQuery(con,
   "SELECT version FROM information.version_info WHERE item='Last patch number'")$version == "69")

@@ -5,7 +5,7 @@ test_that("benthic field effort, processing portions and revisions preserve coun
   )
   con <- AquaConnect(
     name = "testdb",
-    host = "REDACTED",
+    host = Sys.getenv("aquacacheTestHost", "127.0.0.1"),
     check = FALSE,
     silent = TRUE
   )
@@ -285,7 +285,7 @@ test_that("the freshwater seed installs the working catalogue and preserves loca
   )
   con <- AquaConnect(
     name = "testdb",
-    host = "REDACTED",
+    host = Sys.getenv("aquacacheTestHost", "127.0.0.1"),
     check = FALSE,
     silent = TRUE
   )
@@ -606,7 +606,7 @@ test_that("the benthic import preview is read-only and reports candidate local I
   )
   con <- AquaConnect(
     name = "testdb",
-    host = "REDACTED",
+    host = Sys.getenv("aquacacheTestHost", "127.0.0.1"),
     check = FALSE,
     silent = TRUE
   )
@@ -668,7 +668,7 @@ test_that("the benthic importer adds verified and local entries atomically", {
   )
   con <- AquaConnect(
     name = "testdb",
-    host = "REDACTED",
+    host = Sys.getenv("aquacacheTestHost", "127.0.0.1"),
     check = FALSE,
     silent = TRUE
   )

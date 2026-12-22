@@ -29,11 +29,11 @@ local({
     stop("Use a postgres maintenance connection without SET ROLE.")
   }
   if (
-    !identical(identity$server[[1L]], "REDACTED/32") ||
+    !identical(identity$server[[1L]], paste0(Sys.getenv("aquacacheHostProd"), "/32")) ||
       !identical(identity$database[[1L]], "aquacache")
   ) {
     stop(
-      "Expected the aquacache database on production host REDACTED/32."
+      "Expected the aquacache database on production host specified by aquacacheHostProd."
     )
   }
   if (AquaCache::dbTransCheck(con)) {
