@@ -10,7 +10,7 @@ restore_seed_db(
   host = Sys.getenv("aquacacheHost", "localhost"),
   port = Sys.getenv("aquacachePort", "5432"),
   username = Sys.getenv("aquacacheAdminUser", "postgres"),
-  password = Sys.getenv("aquacacheAdminPass", "postgres"),
+  password = Sys.getenv("aquacacheAdminPass"),
   maintenance_db = "postgres",
   replace = FALSE,
   require_current_patch = TRUE,
@@ -73,9 +73,9 @@ Restores a plain \code{.sql} or gzipped SQL AquaCache seed dump into a new
 PostgreSQL database. The target database must be fresh unless \code{replace = TRUE}
 is supplied. System databases such as \code{postgres}, \code{template0}, and \code{template1}
 are always refused as targets. The restore also ensures the cluster-level
-\code{public_reader} login role exists with password \code{"aquacache"} because
+\code{public_reader} login role exists because
 AquaCache row-level security policies and grants can reference it during
-restore, and that login is useful for read-only applications.
+restore. Configure its credentials separately. Existing passwords are preserved.
 }
 \details{
 The restore is run through the PostgreSQL \code{psql} command line utility because

@@ -160,8 +160,7 @@ tryCatch(
     # Modify the user 'hydromet_read' to 'ac_reader'
     message("Modifying 'hydromet_read' user to 'ac_reader'...")
     DBI::dbExecute(con, "ALTER ROLE hydromet_read RENAME TO ac_reader;")
-    # Change ac_reader's password to 'REDACTED'
-    DBI::dbExecute(con, "ALTER USER ac_reader WITH PASSWORD 'REDACTED';")
+    # Provision credentials separately from the schema migration.
 
     # Update the version_info table
     DBI::dbExecute(
@@ -354,9 +353,9 @@ tryCatch(
 
     # Create the snow reader role
     if (nrow(snow_read_exists) == 0) {
-      DBI::dbExecute(con, "CREATE ROLE snow_reader WITH LOGIN PASSWORD 'REDACTED';")
+      DBI::dbExecute(con, "CREATE ROLE snow_reader WITH LOGIN;")
       message(
-        "Created the 'snow_reader' account with default password of 'REDACTED'"
+        "Created the snow_reader role. Configure authentication separately."
       )
     }
 
