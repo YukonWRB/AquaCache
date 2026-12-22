@@ -10,7 +10,7 @@
 # ../.Renviron unless they are already present in the process environment.
 #
 # Preview Antimony Creek on dev:
-#   $env:RWIS_NESDIS_AQUACACHE_HOST = "REDACTED"
+#   $env:RWIS_NESDIS_AQUACACHE_HOST = "<server-address>"
 #   $env:RWIS_NESDIS_STATIONS = "ANT"
 #   & 'C:\Program Files\R\R-4.6.0\bin\Rscript.exe' `
 #     inst/scripts/configure_RWIS_NESDIS_migration.R
