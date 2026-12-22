@@ -10,3 +10,15 @@ Rprof.out
 .secret
 .venv
 .conda
+
+# Local configuration, generated files and private exports
+.Renviron
+.env
+.env.*
+!.env.example
+.cdsapirc
+.pgpass
+__pycache__/
+*.pyc
+.ipynb_checkpoints/
+/tests/testthat/fixtures/test_db.sql.gz

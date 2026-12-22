@@ -1,6 +1,7 @@
 skip_if_offline()
 
 test_that("downloadAquarius fetches data", {
+  skip_if(!all(nzchar(Sys.getenv(c("AQUSER", "AQPASS")))), "Aquarius credentials not configured")
   con <- AquaConnect(silent = TRUE)
   on.exit(DBI::dbDisconnect(con), add = TRUE)
   start_dt <- as.POSIXct("2022-01-01 00:00:00", tz = "UTC")
@@ -10,7 +11,7 @@ test_that("downloadAquarius fetches data", {
     parameter = "Air Temp.Temperature",
     start_datetime = start_dt,
     end_datetime = end_dt,
-    login = c("readonly", "REDACTED"),
+    login = c(Sys.getenv("AQUSER"), Sys.getenv("AQPASS")),
     server = "https://yukon.aquaticinformatics.net/AQUARIUS",
     con = con
   )
