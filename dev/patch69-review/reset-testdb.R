@@ -8,8 +8,6 @@ backup_dir <- normalizePath("dev/patch69-review", winslash = "/")
 input <- gzfile("tests/testthat/fixtures/test_db.sql.gz")
 sql <- readLines(input, warn = FALSE)
 close(input)
-sql <- gsub("EXECUTE 'ALTER ROLE public_reader LOGIN PASSWORD ''REDACTED''';",
-            "PERFORM 1; -- Preserve the existing cluster role password.", sql, fixed = TRUE)
 stopifnot(!any(grepl("ALTER ROLE|CREATE DATABASE|\\\\connect", sql)))
 path <- file.path(backup_dir, "patch68-fixture.sql")
 writeLines(sql, path, useBytes = TRUE)
