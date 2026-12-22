@@ -18,7 +18,7 @@
 
 RWISConnect <- function(
   name = Sys.getenv("rwisName", "rwdm"),
-  host = Sys.getenv("rwisHost", "REDACTED"),
+  host = Sys.getenv("rwisHost"),
   port = Sys.getenv("rwisPort", "5432"),
   username = Sys.getenv("rwisUser"),
   password = Sys.getenv("rwisPass")

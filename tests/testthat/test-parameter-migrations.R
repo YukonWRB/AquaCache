@@ -2,7 +2,7 @@
 # back every change. It never applies a schema patch or commits a parameter merge.
 test_that("parameter merges preserve analytical identity and roll back failures", {
   skip_if(Sys.getenv("AQUACACHE_INTEGRATION_DATABASE") != "testdb", "testdb integration opt-in required")
-  con <- DBI::dbConnect(RPostgres::Postgres(), dbname = "testdb", host = "REDACTED",
+  con <- DBI::dbConnect(RPostgres::Postgres(), dbname = "testdb", host = Sys.getenv("aquacacheTestHost", "127.0.0.1"),
     port = Sys.getenv("aquacachePort", "5432"), user = Sys.getenv("aquacacheAdminUser"),
     password = Sys.getenv("aquacacheAdminPass"))
   on.exit(DBI::dbDisconnect(con))
@@ -10,7 +10,7 @@ test_that("parameter merges preserve analytical identity and roll back failures"
     "SELECT current_database() AS db, inet_server_addr()::TEXT AS host,
       (SELECT version FROM information.version_info WHERE item = 'Last patch number') AS patch")
   expect_identical(identity$db, "testdb")
-  expect_identical(identity$host, "REDACTED/32")
+  expect_identical(identity$host, paste0(Sys.getenv("aquacacheTestHost", "127.0.0.1"), "/32"))
   skip_if(identity$patch != "65", "revised Patch 65 required")
   DBI::dbExecute(con, "BEGIN")
   on.exit(DBI::dbExecute(con, "ROLLBACK"), add = TRUE, after = FALSE)

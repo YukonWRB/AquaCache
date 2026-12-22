@@ -7,14 +7,14 @@ test_that("mapping review rejects invalid filters before querying", {
 
 test_that("mapping review covers source-wide, workbook, draft and historical mappings", {
   skip_if(Sys.getenv("AQUACACHE_MAPPING_REVIEW_DATABASE") != "aquacache", "dev integration opt-in required")
-  con <- DBI::dbConnect(RPostgres::Postgres(), dbname = "aquacache", host = "REDACTED",
+  con <- DBI::dbConnect(RPostgres::Postgres(), dbname = "aquacache", host = Sys.getenv("aquacacheTestHost", "127.0.0.1"),
     port = Sys.getenv("aquacachePort", "5432"), user = Sys.getenv("aquacacheAdminUser"),
     password = Sys.getenv("aquacacheAdminPass"), connect_timeout = 5,
     options = "-c lock_timeout=5000 -c statement_timeout=15000")
   on.exit(DBI::dbDisconnect(con))
   identity <- DBI::dbGetQuery(con,"SELECT current_database() AS db,inet_server_addr()::TEXT AS host,
     (SELECT version FROM information.version_info WHERE item='Last patch number') AS patch")
-  stopifnot(identity$db == "aquacache", identity$host == "REDACTED/32", identity$patch == "65")
+  stopifnot(identity$db == "aquacache", identity$host == paste0(Sys.getenv("aquacacheTestHost", "127.0.0.1"), "/32"), identity$patch == "65")
   DBI::dbExecute(con,"BEGIN")
   on.exit(DBI::dbExecute(con,"ROLLBACK"), add = TRUE, after = FALSE)
   code <- paste0("zz_mapping_review_",Sys.getpid())
@@ -96,7 +96,7 @@ test_that("mapping review covers source-wide, workbook, draft and historical map
   expect_false(any(scopes$status=="published" & is.na(scopes$import_profile_id)))
   expect_true(any(scopes$status=="published" & !is.na(scopes$import_profile_id)))
 
-  standalone <- DBI::dbConnect(RPostgres::Postgres(),dbname="aquacache",host="REDACTED",
+  standalone <- DBI::dbConnect(RPostgres::Postgres(),dbname="aquacache",host=Sys.getenv("aquacacheTestHost", "127.0.0.1"),
     user=Sys.getenv("aquacacheAdminUser"),password=Sys.getenv("aquacacheAdminPass"),
     options="-c lock_timeout=5000 -c statement_timeout=15000")
   on.exit(DBI::dbDisconnect(standalone),add=TRUE)

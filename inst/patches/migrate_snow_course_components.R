@@ -18,7 +18,7 @@
 # ../.Renviron unless already present in the process environment.
 #
 # Preview dev:
-#   $env:SNOW_COMPONENTS_AQUACACHE_HOST = "REDACTED"
+#   $env:SNOW_COMPONENTS_AQUACACHE_HOST = "<server-address>"
 #   & 'C:\Program Files\R\R-4.6.0\bin\Rscript.exe' `
 #     inst/patches/migrate_snow_course_components.R
 #
@@ -30,7 +30,7 @@
 # Retry selected series only:
 #   $env:SNOW_COMPONENTS_SERIES = "12,34"
 # If SnowDB is not on the AquaCache host:
-#   $env:SNOW_COMPONENTS_SNOW_HOST = "REDACTED"
+#   $env:SNOW_COMPONENTS_SNOW_HOST = "<server-address>"
 #
 # Applying to the production host has a second explicit guard:
 #   $env:SNOW_COMPONENTS_CONFIRM_PRODUCTION = "YES"
@@ -143,7 +143,10 @@ run_snow_component_migration <- function(
     )
   }
 
-  production_host <- "REDACTED"
+  production_host <- Sys.getenv("aquacacheHostProd")
+  if (apply_changes && !nzchar(production_host)) {
+    stop("Set aquacacheHostProd to the production server IP before applying changes.")
+  }
   if (
     apply_changes &&
       identical(target_host, production_host) &&
