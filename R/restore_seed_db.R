@@ -4,9 +4,9 @@
 #' PostgreSQL database. The target database must be fresh unless `replace = TRUE`
 #' is supplied. System databases such as `postgres`, `template0`, and `template1`
 #' are always refused as targets. The restore also ensures the cluster-level
-#' `public_reader` login role exists with password `"aquacache"` because
+#' `public_reader` login role exists because
 #' AquaCache row-level security policies and grants can reference it during
-#' restore, and that login is useful for read-only applications.
+#' restore. Configure its credentials separately. Existing passwords are preserved.
 #'
 #' The restore is run through the PostgreSQL `psql` command line utility because
 #' dumps created by `pg_dump` can contain `COPY` data, functions, triggers, and
@@ -46,7 +46,7 @@ restore_seed_db <- function(
   host = Sys.getenv("aquacacheHost", "localhost"),
   port = Sys.getenv("aquacachePort", "5432"),
   username = Sys.getenv("aquacacheAdminUser", "postgres"),
-  password = Sys.getenv("aquacacheAdminPass", "postgres"),
+  password = Sys.getenv("aquacacheAdminPass"),
   maintenance_db = "postgres",
   replace = FALSE,
   require_current_patch = TRUE,
@@ -626,7 +626,7 @@ restore_seed_db <- function(
     2. This R package includes a vignette which details the database's schemas, tables, and non-standard functions. You can access it with 'vignette(package = 'AquaCache', topic = 'AquaCache_DB_documentation')' OR via the Shiny application's Help menu, once logged in.\n
     3. If you want to pre-load some useful hydrological reference data such as that from the National Hydro Network, see function load_nhn(). You will require, at minimum, the 'basins' dataset to use the Shiny application's automatic location code generation, and you can load the other datasets for additional reference data in your database.\n",
     tester_notice,
-    "\n5. The 'public_reader' role was created or updated with password 'REDACTED' and granted permissions on all non-excluded tables, schemas, and functions. This role is used in AquaCache row-level security policies and grants, so it must exist with that name and password for the database and Shiny application to function properly. You can also use it to connect read-only applications to the database if desired.\n"
+    "\n5. The public_reader role was granted read access. Configure authentication separately.\n"
   )
   return(invisible(list(
     database = name,
@@ -861,9 +861,7 @@ BEGIN
     FROM pg_catalog.pg_roles
     WHERE rolname = 'public_reader'
   ) THEN
-    EXECUTE 'CREATE ROLE public_reader LOGIN PASSWORD ''REDACTED''';
-  ELSE
-    EXECUTE 'ALTER ROLE public_reader LOGIN PASSWORD ''REDACTED''';
+    EXECUTE 'CREATE ROLE public_reader LOGIN';
   END IF;
 END
 $aquacache$;
