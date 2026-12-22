@@ -83,24 +83,20 @@ test_that("seed dump metadata is parsed from sql and gz files", {
 })
 
 
-test_that("public_reader role bootstrap creates or updates the login", {
+test_that("public_reader role bootstrap preserves existing credentials", {
   text <- aquacache_public_reader_role_sql()
 
   expect_match(
     text,
-    "CREATE ROLE public_reader LOGIN PASSWORD ''REDACTED''",
+    "CREATE ROLE public_reader LOGIN",
     fixed = TRUE
   )
-  expect_match(
-    text,
-    "ALTER ROLE public_reader LOGIN PASSWORD ''REDACTED''",
-    fixed = TRUE
-  )
+  expect_false(grepl("ALTER ROLE|PASSWORD", text, ignore.case = TRUE))
   expect_match(text, "pg_catalog.pg_roles", fixed = TRUE)
 })
 
 
-test_that("restore role helper always runs create-or-alter block", {
+test_that("restore role helper ensures the read-only role exists", {
   sql_seen <- NULL
   con <- structure(list(), class = "dummy_connection")
 
@@ -113,11 +109,7 @@ test_that("restore role helper always runs create-or-alter block", {
   )
 
   expect_true(aquacache_ensure_restore_roles(con))
-  expect_match(
-    sql_seen,
-    "ALTER ROLE public_reader LOGIN PASSWORD ''REDACTED''",
-    fixed = TRUE
-  )
+  expect_false(grepl("ALTER ROLE|PASSWORD", sql_seen, ignore.case = TRUE))
 })
 
 
