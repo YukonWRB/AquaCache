@@ -96,7 +96,7 @@ Verification evidence
   were made. Unrelated gradeContinuous work was preserved.
 
 Current state and replay
-- Only testdb on REDACTED was modified. Original testdb backup is preserved
+- Only testdb on the test server was modified. Original testdb backup is preserved
   as testdb_patch69_review_backup. Synthetic review sources remain available.
 - After No-choice tests, fixture document visibility was restored to its current
   sample constraints. Sample 1 is WSP_group; sample 11 is public_reader; their

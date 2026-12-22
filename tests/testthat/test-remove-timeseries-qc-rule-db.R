@@ -7,7 +7,7 @@ test_that("saved QC rule removal applies its selected qualifier cleanup", {
   con <- DBI::dbConnect(
     RPostgres::Postgres(),
     dbname = "testdb",
-    host = "REDACTED",
+    host = Sys.getenv("aquacacheTestHost", "127.0.0.1"),
     port = Sys.getenv("aquacachePort", "5432"),
     user = Sys.getenv("aquacacheAdminUser"),
     password = Sys.getenv("aquacacheAdminPass")
@@ -29,7 +29,7 @@ test_that("saved QC rule removal applies its selected qualifier cleanup", {
     "SELECT current_database() AS db, inet_server_addr()::text AS host"
   )
   expect_identical(identity$db, "testdb")
-  expect_identical(identity$host, "REDACTED/32")
+  expect_identical(identity$host, paste0(Sys.getenv("aquacacheTestHost", "127.0.0.1"), "/32"))
   has_qc_schema <- DBI::dbGetQuery(
     con,
     "SELECT to_regclass('public.qc_rule_capabilities') IS NOT NULL

@@ -1,6 +1,8 @@
-readRenviron("C:/Users/gtdelapl/Documents/.Renviron")
+readRenviron(path.expand("~/.Renviron"))
+test_server <- Sys.getenv("aquacacheTestHost")
+stopifnot(nzchar(test_server), nzchar(Sys.getenv("aquacacheHostProd")), test_server != Sys.getenv("aquacacheHostProd"))
 pkgload::load_all(".", quiet = TRUE)
-con <- AquaConnect(name = "testdb", host = "REDACTED", check = FALSE, silent = TRUE)
+con <- AquaConnect(name = "testdb", host = test_server, check = FALSE, silent = TRUE)
 before <- DBI::dbGetQuery(con,
   "SELECT 'parameter' AS kind, count(*) AS n FROM discrete.import_parameter_mappings m JOIN discrete.import_mapping_sets s USING (import_mapping_set_id) WHERE s.status='published'
    UNION ALL SELECT 'location', count(*) FROM discrete.import_location_mappings m JOIN discrete.import_mapping_sets s USING (import_mapping_set_id) WHERE s.status='published'

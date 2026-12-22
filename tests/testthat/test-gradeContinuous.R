@@ -378,7 +378,7 @@ test_that("qualifier exclusion validation is scoped to the QC constraint", {
   con <- DBI::dbConnect(
     RPostgres::Postgres(),
     dbname = "testdb",
-    host = "REDACTED",
+    host = Sys.getenv("aquacacheTestHost", "127.0.0.1"),
     port = Sys.getenv("aquacachePort", "5432"),
     user = Sys.getenv("aquacacheAdminUser"),
     password = Sys.getenv("aquacacheAdminPass")
@@ -390,7 +390,7 @@ test_that("qualifier exclusion validation is scoped to the QC constraint", {
             inet_server_addr()::text AS host"
   )
   expect_identical(identity$db, "testdb")
-  expect_identical(identity$host, "REDACTED/32")
+  expect_identical(identity$host, paste0(Sys.getenv("aquacacheTestHost", "127.0.0.1"), "/32"))
   constraint <- DBI::dbGetQuery(
     con,
     "SELECT condeferrable, condeferred

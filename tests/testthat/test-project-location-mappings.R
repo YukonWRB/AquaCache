@@ -38,7 +38,7 @@ test_that("project mappings round-trip against an opted-in dev database", {
   stopifnot(database %in% c("aquacache", "testdb"))
   con <- AquaConnect(
     name = database,
-    host = "REDACTED",
+    host = Sys.getenv("aquacacheTestHost", "127.0.0.1"),
     check = FALSE,
     silent = TRUE
   )

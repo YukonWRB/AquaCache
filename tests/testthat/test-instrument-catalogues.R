@@ -5,7 +5,7 @@ test_that("shared makes and explicit slot states work in testdb", {
   )
   con <- AquaConnect(
     name = "testdb",
-    host = "REDACTED",
+    host = Sys.getenv("aquacacheTestHost", "127.0.0.1"),
     check = FALSE,
     silent = TRUE
   )

@@ -5,7 +5,8 @@ test_that("direct mappings and immutable upload provenance work in testdb", {
   )
   stopifnot(
     Sys.getenv("aquacacheName") == "testdb",
-    Sys.getenv("aquacacheHost") != "REDACTED"
+    nzchar(Sys.getenv("aquacacheHostProd")),
+    Sys.getenv("aquacacheHost") != Sys.getenv("aquacacheHostProd")
   )
   con <- connect_test()
   on.exit(cleanup_postgres_session(con))

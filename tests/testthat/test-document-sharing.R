@@ -1,6 +1,6 @@
 test_that("whole-document sharing includes hidden samples and location restrictions", {
   skip_if(Sys.getenv("AQUACACHE_TEST_PATCH69") != "true", "Patch 69 testdb opt-in required")
-  con <- AquaConnect(name = "testdb", host = "REDACTED", check = FALSE, silent = TRUE)
+  con <- AquaConnect(name = "testdb", host = Sys.getenv("aquacacheTestHost", "127.0.0.1"), check = FALSE, silent = TRUE)
   on.exit(DBI::dbDisconnect(con))
   stopifnot(DBI::dbGetQuery(con, "SELECT current_database() AS db")$db == "testdb")
   DBI::dbBegin(con)

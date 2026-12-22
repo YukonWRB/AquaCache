@@ -38,7 +38,7 @@
 #' @param nhn If `TRUE`, offer to download and load the National Hydro Network basins dataset after restore, which is used for location code generation in the Shiny application. Defaults to `TRUE`.
 #' @param nhn_ask If `nhn` is `TRUE`, whether to prompt the user before downloading/loading the NHN basins dataset. Defaults to `TRUE`.
 #' @param copy_privileges_from If a database name (case sensitive) is supplied, will attempt to copy privileges from the specified to the restored database. The source database must be on the same server and the connected user must have permissions to read its privileges. If `NULL` (the default), privileges are not copied from any existing database, and only the default grants included in the dump file and those added by this function are applied.
-#' @param create_tester If `TRUE`, creates a `tester` role with password `REDACTED` and permissions on this database only, for testing purposes. Defaults to `TRUE`. The `tester` role is not required for normal use of the database or applications, but can be useful for testing permissions or application behavior for a non-superuser role.
+#' @param create_tester If `TRUE`, creates a `tester` role with no initial password and permissions on this database only, for testing purposes. Defaults to `TRUE`. The `tester` role is not required for normal use of the database or applications, but can be useful for testing permissions or application behavior for a non-superuser role.
 #'
 #' @return Invisibly returns a list with the restored database name, connection
 #'   host/port, and final patch number.
@@ -518,7 +518,7 @@ restore_seed_db <- function(
       paste0(
         "DO $$
     BEGIN
-        CREATE ROLE tester WITH LOGIN PASSWORD 'REDACTED' NOSUPERUSER NOCREATEDB NOCREATEROLE;
+        CREATE ROLE tester WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE;
         GRANT CONNECT, TEMPORARY ON DATABASE ",
         name,
         " TO tester;
@@ -604,7 +604,7 @@ restore_seed_db <- function(
     "."
   )
   tester_notice <- tester_notice <- if (create_tester) {
-    "\n4. The 'tester' role was created with password 'REDACTED' and permissions on this database only, for testing purposes. You can connect with that role to test permissions or application behavior for a non-superuser role, but it is not required for normal use of the database or applications.\n"
+    "\n4. Configure a separate password for the tester role before use.\n"
   } else {
     "\n4. The 'tester' role was not created because create_tester = FALSE."
   }
