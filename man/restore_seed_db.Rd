@@ -62,7 +62,7 @@ restore or validation fails.}
 
 \item{copy_privileges_from}{If a database name (case sensitive) is supplied, will attempt to copy privileges from the specified to the restored database. The source database must be on the same server and the connected user must have permissions to read its privileges. If \code{NULL} (the default), privileges are not copied from any existing database, and only the default grants included in the dump file and those added by this function are applied.}
 
-\item{create_tester}{If \code{TRUE}, creates a \code{tester} role with password REDACTED and permissions on this database only, for testing purposes. Defaults to \code{TRUE}. The \code{tester} role is not required for normal use of the database or applications, but can be useful for testing permissions or application behavior for a non-superuser role.}
+\item{create_tester}{If \code{TRUE}, creates a \code{tester} role with no initial password and permissions on this database only, for testing purposes. Defaults to \code{TRUE}. The \code{tester} role is not required for normal use of the database or applications, but can be useful for testing permissions or application behavior for a non-superuser role.}
 }
 \value{
 Invisibly returns a list with the restored database name, connection
