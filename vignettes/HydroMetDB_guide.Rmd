@@ -24,7 +24,7 @@ This vignette may also come to contain R code and links to other documentation. 
 ```{r vignette building comments, eval=FALSE, include=FALSE}
 # You should be modifying this vignette from the .Rmd document in the /vignettes folder, NOT the .RMD in the /doc folder.
 # To have this vignette updated on the G drive, uncomment and run the following code *after* re-building the vignette using devtools::build_vignettes()
-# file.copy(from = paste0(dirname(getwd()), "/doc/AquaCache_guide.html"), to = "REDACTED_PATH", overwrite = TRUE)
+# file.copy(from = paste0(dirname(getwd()), "/doc/AquaCache_guide.html"), to = Sys.getenv("AQUACACHE_GUIDE_FILE", unset = NA_character_), overwrite = TRUE)
 ```
 
 # Introduction
@@ -128,7 +128,7 @@ The functions can be scheduled to run by a variety of different means, but the e
 Here is an example using the task scheduling script for hydro_update_daily:
 
 ```         
-*taskscheduler_create(taskname = "WRB_database_daily", rscript = "C:\\\\Users\\\\srv-env-fews\\\\Documents\\\\R\\\\scheduling\\\\scripts\\\\WRBdatabase_daily.R", schedule = "DAILY", starttime = "06:10", startdate = format(Sys.Date(), "%m/%d/%Y"))*
+*taskscheduler_create(taskname = "WRB_database_daily", rscript = Sys.getenv("HYDROMET_DAILY_SCRIPT"), schedule = "DAILY", starttime = "06:10", startdate = format(Sys.Date(), "%m/%d/%Y"))*
 ```
 
 Note how the rscript parameter points to an R script. This is important: we're not directly running the function hydro_update_daily but rather running a script in which the function call is located. That script looks like this:
@@ -142,7 +142,7 @@ Note how the rscript parameter points to an R script. This is important: we're n
 
 *print(paste0("Using AquaCache version", packageVersion("AquaCache")))*
 
-*AquaCache::hydro_update_daily(path = "REDACTED_PATH", snow_db_path = "REDACTED_PATH")*
+*AquaCache::hydro_update_daily(path = Sys.getenv("HYDROMET_DATA_DIR", unset = NA_character_), snow_db_path = Sys.getenv("SNOW_DATABASE_PATH", unset = NA_character_))*
 ```
 
 The first line sets the timezone to Yukon time so that the first *print()* call is in the right time zone.

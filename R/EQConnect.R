@@ -13,7 +13,7 @@
 #'
 
 EQConnect <- function(
-  path = "REDACTED_PATH",
+  path = Sys.getenv("EQWIN_DB", unset = NA_character_),
   silent = FALSE
 ) {
   # Check if the file exists

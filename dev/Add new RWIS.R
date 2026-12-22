@@ -1,7 +1,7 @@
 # Adding RWIS stations to database and timeseries for their available parameters
 
 rwis <- RWISConnect()
-con <- AquaConnect(host = "REDACTED")
+con <- AquaConnect(host = { stopifnot(nzchar(Sys.getenv("aquacacheHostProd"))); Sys.getenv("aquacacheHostProd") })
 stns <- DBI::dbGetQuery(
   rwis,
   "SELECT id, name, abbreviation, owner_agency, latitude, longitude, elevation FROM stations_station WHERE owner_agency NOT IN ('Yukon Water Resources Branch', 'Nav Canada', 'British Columbia Ministry of Environment', 'Department of National Defense', 'Meteorological Service of Canada') AND name NOT IN ('WFM Portable 3', 'Helmut', 'Castle', 'Boya Lake')"

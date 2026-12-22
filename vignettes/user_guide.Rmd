@@ -23,8 +23,6 @@ library(AquaCache)
 
 ```{r vignette building comments, eval=FALSE, include=FALSE}
 # You should be modifying this vignette from the .Rmd document in the /vignettes folder, NOT the .RMD in the /doc folder.
-# To have this vignette updated on the G drive, uncomment and run the following code *after* re-building the vignette using devtools::build_vignettes()
-# file.copy(from = paste0(dirname(getwd()), "/doc/AquaCache_guide.html"), to = "REDACTED_PATH", overwrite = TRUE)
 ```
 
 This guide describes the initial set-up of the snow and aquacache
@@ -108,20 +106,11 @@ the day-to-day database operation.
 
 ## Backing up the database cluster
 
-The database cluster is currently (2024-01-16) set to be backed up once
-a week to the corporate G drive, which is itself backed up in multiple
-locations. Scripts have been designed to automate this backup and delete
-old backup versions: see "REDACTED_PATH". The backup
-script (DB_backup.bat) is written to work from the machine on which the
-database is running, while the restore scripts are written to run from
-any other machine with access to the G drive. You MUST read the READMEs
-provided to avoid critical issues.
+Ask the database administrator for the current backup schedule, storage locations and recovery instructions.
 
 ## Restoring the cluster, databases, or tables
 
-Database recovery scripts have been created and live here:
-"REDACTED_PATH". You mustt
-read the file restore_instructions.txt before doing anything, and I
+Read the internal recovery guide before doing anything, and I
 highly recommend also reading the PostgreSQL help files for the database
 restore utilities **psql** and **pg_restore**. The as-provided restore
 scripts allow you to restore "global level" database parameters such as
@@ -140,19 +129,13 @@ scripts to process and insert snow survey measurements. You'll need to
 provision a machine with an R instance to run these scripts (RStudio is
 optional but makes life easy): this could be the same machine running
 the database or another "always on" machine. After that, credentials
-need to be made available in the .Renviron file. See the following file
-for a snapshot of those: ""REDACTED_PATH
-credentials.txt"".
+must be provisioned through secure local configuration.
 
 # Hydromet Database
 
 ## Folder access permissions
 
-The aquacache database requires some additional folder access
-permissions for the "REDACTED_PATH" folder if EQWin (water
-quality) data is to be updated. It'll also need access to
-"REDACTED_PATH" in order to run database backups
-using the pre-created scripts.
+Request the required import and backup folder permissions from the system administrator.
 
 ## R settings
 
@@ -160,8 +143,7 @@ Many aquacache database functions access information stored in
 password-protected URLs or require credentials to interact with an API.
 To avoid storing credentials online with the AquaCache code on GitHub,
 these settings are stored in an .Renviron file on the machine which will
-run R scripts. These credentials are kept here as a backup:
-""REDACTED_PATH"".
+run R scripts. Keep credentials out of shared folders.
 
 ## Hydromet-related R functions and their purposes
 

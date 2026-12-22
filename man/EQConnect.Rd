@@ -5,7 +5,7 @@
 \title{Connect to the EQWin database}
 \usage{
 EQConnect(
-  path = "REDACTED_PATH",
+  path = Sys.getenv("EQWIN_DB", unset = NA_character_),
   silent = FALSE
 )
 }

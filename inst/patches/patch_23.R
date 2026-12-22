@@ -36,21 +36,11 @@ if (choice == "1") {
 }
 
 if (choice == "1") {
-  # Ask the user to confirm the path to the Access database
-  message(
-    "Is 'REDACTED_PATH' the correct path to the Access database? Enter 1 for yes or type in the correct path."
-  )
-  choice <- readline(prompt = "Enter 1 or the correct path: ")
-  if (choice != "1") {
-    accessPath <- choice
-    message("Using the provided path: ", path)
-  } else {
-    accessPath <- "REDACTED_PATH"
-    message("Using the default path: REDACTED_PATH")
-  }
+  accessPath <- Sys.getenv("YWWR_ACCESS_PATH")
+  if (!nzchar(accessPath)) stop("Set YWWR_ACCESS_PATH before migrating.")
 
   message(
-    "Using the SQL Server database 'YWWR' on server 'REDACTED'. Ensure you have access to this database and the necessary permissions to create tables and schemas."
+    "Using the SQL Server database 'YWWR' on the configured server. Ensure you have access to this database and the necessary permissions to create tables and schemas."
   )
 
   # Try to connect to the old Access database to fetch relevant tables
@@ -71,7 +61,7 @@ if (choice == "1") {
       sql <- DBI::dbConnect(
         odbc::odbc(),
         Driver = "SQL Server",
-        Server = "REDACTED",
+        Server = { stopifnot(nzchar(Sys.getenv("YWWR_SQL_SERVER"))); Sys.getenv("YWWR_SQL_SERVER") },
         Database = "YWWR",
         Trusted_Connection = "True"
       )
@@ -929,7 +919,7 @@ tryCatch(
       sql <- DBI::dbConnect(
         odbc::odbc(),
         Driver = "SQL Server",
-        Server = "REDACTED",
+        Server = { stopifnot(nzchar(Sys.getenv("YWWR_SQL_SERVER"))); Sys.getenv("YWWR_SQL_SERVER") },
         Database = "YWWR",
         Trusted_Connection = "True"
       )

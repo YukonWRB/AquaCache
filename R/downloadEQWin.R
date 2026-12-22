@@ -20,8 +20,6 @@ downloadEQWin <- function(
   EQpath = NULL,
   key = NULL
 ) {
-  # Testing parameters
-  EQpath <- "REDACTED_PATH"
 
   stop(
     "This function has not yet been updated to work with the new (as of early August 2024) measurements_discrete table schema."
